@@ -1,0 +1,75 @@
+"""Configuración central: ligas, rutas y parámetros de los modelos."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+API_BASE_URL = "https://v3.football.api-sports.io"
+API_KEY_ENV = "API_FOOTBALL_KEY"
+
+# Cada fuente usa sus propios IDs de liga y de equipo; no se mezclan en la misma liga.
+SOURCE_LEAGUES: dict[str, dict[str, int]] = {
+    "apifootball": {"champions": 2, "colombia": 239},  # verificar con: futbol-ml leagues
+    "thesportsdb": {"colombia": 4497},
+}
+DEFAULT_SOURCE = {"champions": "apifootball", "colombia": "thesportsdb"}
+
+# Alias para analizar (teams, predict...): la liga guardada por la fuente por defecto.
+LEAGUES: dict[str, int] = {
+    alias: SOURCE_LEAGUES[source][alias] for alias, source in DEFAULT_SOURCE.items()
+}
+
+DATA_DIR = Path(os.environ.get("FUTBOL_ML_DATA", "data"))
+ARTIFACTS_DIR = Path(os.environ.get("FUTBOL_ML_ARTIFACTS", "artifacts"))
+DB_PATH = DATA_DIR / "futbol.db"
+CACHE_DIR = DATA_DIR / "cache"
+
+FINISHED_STATUSES = frozenset({"FT", "AET", "PEN"})
+
+
+@dataclass(frozen=True)
+class MatchModelConfig:
+    elo_k: float = 20.0
+    elo_home_advantage: float = 60.0
+    elo_initial: float = 1500.0
+    # Al empezar cada temporada el Elo vuelve esta fracción hacia elo_initial, y un equipo que
+    # asciende (o vuelve tras descender) arranca en elo_initial + elo_promoted_offset.
+    # Backtest walk-forward Liga BetPlay 2023-2026 (log loss, Poisson): sin ajustes 1.0301,
+    # regresión 0.2 1.0292, ambos ajustes 1.0291, regresión 0.33 1.0288 (diferencia mínima).
+    elo_season_regression: float = 0.2
+    elo_promoted_offset: float = -80.0
+    form_window: int = 5
+    max_goals: int = 10
+    test_fraction: float = 0.2
+
+
+@dataclass(frozen=True)
+class PlayerModelConfig:
+    min_minutes: int = 450
+    test_fraction: float = 0.2
+    random_state: int = 42
+
+
+def get_api_key() -> str:
+    key = os.environ.get(API_KEY_ENV, "").strip()
+    if not key:
+        raise RuntimeError(
+            f"Falta la variable de entorno {API_KEY_ENV}. "
+            "Consigue una clave en https://dashboard.api-football.com"
+        )
+    return key
+
+
+def resolve_league(value: str, source: str | None = None) -> int:
+    """Acepta un alias ('champions', 'colombia') o un ID numérico.
+
+    Con `source`, el alias se traduce al ID de liga de esa fuente.
+    """
+    aliases = SOURCE_LEAGUES[source] if source else LEAGUES
+    if value.lower() in aliases:
+        return aliases[value.lower()]
+    if value.isdigit():
+        return int(value)
+    raise ValueError(f"Liga desconocida: {value!r}. Usa {sorted(aliases)} o un ID numérico.")

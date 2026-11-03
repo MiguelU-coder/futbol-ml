@@ -1,0 +1,15 @@
+# Entorno y claves
+.venv/
+.env
+__pycache__/
+.pytest_cache/
+.coverage
+
+# Datos regenerables (se descargan con `futbol-ml ingest`); los CSV propios sí se versionan
+data/*
+!data/*.csv
+
+# Salidas generadas
+artifacts/
+reports/
+.ipynb_checkpoints/

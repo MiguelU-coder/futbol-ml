@@ -1,0 +1,151 @@
+# futbol-ml
+
+Modelos de machine learning para el rendimiento de equipos y partidos de la Liga BetPlay (Primera A de Colombia) y la Champions League.
+
+| Fuente | Liga | Clave | Notas |
+|---|---|---|---|
+| [TheSportsDB](https://www.thesportsdb.com/league/4497) | Liga BetPlay (ID 4497) | Gratuita `123`, sin registro (`THESPORTSDB_KEY` para la de pago) | Se descarga fecha por fecha: unas 20 peticiones por temporada, 30 por minuto. Separa Apertura y Finalización por semestre. |
+| [API-Football](https://www.api-football.com/) | Champions (ID 2) | `API_FOOTBALL_KEY` | El plan gratuito no trae 2025–2026. |
+
+## Instalación
+
+```bash
+uv sync
+cp .env.example .env   # pon tu API_FOOTBALL_KEY (se carga sola al ejecutar futbol-ml)
+```
+
+## Uso
+
+```bash
+# 1. Probar todo sin API key (datos sintéticos)
+uv run futbol-ml demo
+
+# 1b. Datos reales (con la clave en .env o en la variable API_FOOTBALL_KEY)
+uv run futbol-ml leagues --country Colombia          # verifica el ID de la Liga BetPlay
+uv run futbol-ml ingest --league colombia --seasons 2023 2024 2025 2026   # TheSportsDB
+uv run futbol-ml ingest --league champions --seasons 2023                  # API-Football
+
+# 1c. Datos propios de estadios (teams.csv, stadiums.csv, matches.csv en data/, separador ';')
+uv run futbol-ml import-data
+
+# 2. Entrenar y evaluar
+uv run futbol-ml train
+
+# 3. Usar
+uv run futbol-ml teams --league colombia               # tabla: puntos, goles, forma y Elo
+uv run futbol-ml teams --league colombia --sort elo    # ordenada por nivel (Elo)
+uv run futbol-ml teams --league colombia --torneo finalizacion
+uv run futbol-ml predict --league colombia             # probabilidades 1X2 de partidos pendientes
+```
+
+## Modelos, backtest y explicaciones
+
+Las variables se calculan recorriendo los partidos en orden cronológico: antes de cada partido se toma una foto del estado de los equipos (Elo, forma de los últimos 5, forma como local/visitante, estadio) y después se actualiza con el resultado. El Elo vuelve un 20 % hacia 1500 al empezar cada temporada y los ascendidos arrancan en 1420.
+
+```bash
+uv run futbol-ml train --model poisson   # por defecto; o --model xgb (XGBoost)
+uv run futbol-ml backtest                # walk-forward mes a mes: base vs poisson vs xgb
+uv run futbol-ml explain                 # importancia global (SHAP)
+uv run futbol-ml explain --home nacional --away pereira   # por qué predice eso en un partido
+```
+
+Backtest walk-forward, Liga BetPlay 2023–2026 (1311 partidos fuera de muestra, log loss): referencia 1.068, **Poisson 1.025**, XGBoost 1.030. XGBoost gana en 2026, la temporada con más historia para entrenar: conviene repetir la comparación al sumar temporadas.
+
+## Apuestas: mercados y valor esperado
+
+`predict` muestra, además del 1X2, la probabilidad de más de 2.5 goles (`o2.5`), de que ambos marquen (`btts`) y el marcador más probable. `value` compara el modelo con las cuotas de un partido:
+
+```bash
+uv run futbol-ml value --home nacional --away pereira \
+    --odds 1=1.40 X=4.50 2=8.00 O2.5=1.85 U2.5=1.95 BTTS=2.10 NOBTTS=1.70 --bankroll 500000
+```
+
+Selecciones: `1 X 2 1X X2 12 BTTS NOBTTS O0.5…O4.5 U0.5…U4.5`, con cuotas decimales. Para cada una muestra la probabilidad del modelo, la implícita en la cuota, la "justa" (sin el margen de la casa, si das todas las cuotas del mercado), el EV y el stake con Kelly fraccional (`--kelly 0.25`, tope `--max-stake 5` % del bankroll).
+
+**Cautela:** el EV solo es real si el modelo está bien calibrado. Una diferencia grande con el mercado suele ser un error del modelo (no conoce bajas, rotaciones ni motivación). Hasta tener un backtest con cuotas históricas, úsalo como referencia, no como señal para apostar.
+
+## Jornada: predicción + optimización financiera
+
+```bash
+uv run futbol-ml slate --bankroll 500000                         # partidos del top 6 en Elo, próximos 7 días
+uv run futbol-ml slate --home nacional --away pereira            # un partido concreto
+uv run futbol-ml slate --top 0 --days 3                          # todos los partidos de los próximos 3 días
+```
+
+1. **Predicción:** probabilidad final = `--model-weight` (0.3) × modelo + el resto × mercado sin margen (últimas cuotas de `odds-snapshot`). Sin cuotas, solo el modelo.
+2. **Cartera:** una apuesta por partido (la de mayor EV), solo si EV ≥ 3 % y cuota ≤ 6; stake con ¼ de Kelly, tope 3 % por apuesta y 10 % por jornada. Muestra la **cuota mínima**: en tu casa de apuestas, juega solo si su cuota es igual o mayor.
+3. **Riesgo:** simulación Monte Carlo de la jornada (ganancia esperada, probabilidad de perder, rango del 90 %, peor caso) suponiendo que acierta la probabilidad final y, como contraste, que acierta el mercado.
+
+El peso del modelo (0.3) es provisional: hay que fijarlo con un backtest contra cuotas de cierre. Si en "si acierta el mercado" la ganancia esperada es negativa, la ventaja depende por completo de que el modelo sepa más que las casas.
+
+## Informe de jornada (notebook)
+
+```bash
+uv run --group notebook futbol-ml report --bankroll 500000     # guarda reports/informe_jornada_AAAA-MM-DD.ipynb
+uv run --group notebook jupyter lab notebooks/informe_jornada.ipynb   # abrirlo y cambiar parámetros
+```
+
+Recomendación de la jornada (apostar o no), qué apostar y cuánto, guía de cuotas justas/mínimas/máximas por partido, gráficas de probabilidades, cuota mínima frente a mejor cuota y riesgo, y dónde apostar. Acepta las mismas opciones que `slate`. La actualización diaria lo genera solo.
+
+## Guardar cuotas (SharpAPI)
+
+```bash
+uv run futbol-ml odds-snapshot     # necesita SHARPAPI_KEY en .env
+```
+
+Cada ejecución guarda una foto de las cuotas prepartido (1X2, más/menos goles, ambos marcan, doble oportunidad) en la tabla `odds_snapshots`, enlazada con los partidos de la base de datos. Cuesta 5 peticiones (el plan gratuito permite 12/minuto, con 60 s de retraso y solo DraftKings y FanDuel). Ejecutarlo seguido no duplica datos. La última foto antes del inicio de cada partido es la cuota de cierre (`sharpapi.closing_odds`), la que se usará para el backtest de apuestas y el CLV: conviene programarlo varias veces al día.
+
+## Tareas programadas (systemd)
+
+`scripts/actualizar.sh cuotas` guarda cuotas y `scripts/actualizar.sh diario` baja resultados, reentrena, genera el informe de la jornada y regenera el notebook de análisis. Para que se ejecuten solos (cuotas cada 2 horas, diario a las 7:30):
+
+```bash
+cp scripts/systemd/futbol-ml-* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now futbol-ml-cuotas.timer futbol-ml-diario.timer
+systemctl --user list-timers 'futbol-ml-*'        # próximas ejecuciones
+journalctl --user -u futbol-ml-cuotas -n 20       # qué pasó en la última
+systemctl --user disable --now futbol-ml-cuotas.timer futbol-ml-diario.timer   # desactivar
+```
+
+## Notebook de análisis
+
+[`notebooks/analisis_liga_betplay.ipynb`](notebooks/analisis_liga_betplay.ipynb) trae tabla del torneo, evolución del Elo, resultados por temporada, goles frente a Poisson, calibración del modelo, mapa de estadios, distancia de viaje y predicciones de los próximos partidos.
+
+```bash
+uv run --group notebook jupyter lab notebooks/
+```
+
+## Cómo funciona
+
+| Módulo | Qué hace |
+|---|---|
+| `thesportsdb.py` | Cliente de TheSportsDB: fecha por fecha, reintento ante el límite de velocidad y caché solo de fechas cerradas (las que tienen partidos pendientes se vuelven a pedir). |
+| `api_client.py` | Cliente con caché en disco (`data/cache/`) y pausa entre peticiones: repetir una ingesta no gasta cuota. |
+| `ingest.py` | Convierte `/fixtures` y `/players` en tablas planas. |
+| `storage.py` | SQLite en `data/futbol.db`. Volver a cargar una liga y temporada reemplaza sus datos. |
+| `features/matches.py` | Elo (con ventaja de local y margen de goles) y forma de los últimos 5 partidos, calculados **solo con partidos anteriores**. |
+| `models/match_model.py` | Dos regresiones de Poisson (goles del local y del visitante) que se convierten en P(local/empate/visitante). Se evalúa con un corte temporal contra la frecuencia histórica. |
+| `features/teams.py` | Tabla por equipo (PJ, G, E, P, GF, GC, DG, puntos, forma de los últimos 5) y Elo actual con toda la historia cargada. |
+| `reference.py` | Importa tus CSV (Windows-1252, fechas de Excel), traduce los equipos a los de TheSportsDB (`TEAM_ALIASES`) y empareja cada partido con su estadio. |
+| `features/venues.py` | Distancia de viaje de local y visitante, cancha neutral y capacidad del estadio. |
+| `features/players.py` | Estadísticas por 90', suma de varios equipos en una misma temporada y pares temporada → siguiente. |
+| `models/player_model.py` | Gradient boosting que proyecta goles + asistencias por 90 de la próxima temporada, ponderado por minutos. Se compara contra "repetirá lo de esta temporada". |
+
+## Jugadores (en pausa)
+
+El modelo de jugadores sigue en el código, pero no se usa por defecto: `ingest --with-players` y `train --target players`.
+El plan gratuito solo deja leer 3 páginas de `/players` y las plantillas de la Liga BetPlay ocupan 4, así que los datos quedarían incompletos.
+
+## Limitaciones conocidas
+
+- **Cuota del plan gratuito**: 100 peticiones al día. `/players` va paginado (20 jugadores por página), así que una liga y temporada cuesta unas 15–40 peticiones. Usa `--skip-players` si solo necesitas partidos.
+- El plan gratuito no da acceso a todas las temporadas. Revisa en tu panel cuáles tienes disponibles.
+- El modelo de jugadores necesita **al menos dos temporadas consecutivas** de la misma liga.
+- El Elo es global por equipo. Los equipos colombianos y los de Champions no se enfrentan, así que sus escalas no son comparables entre ligas.
+
+## Tests
+
+```bash
+uv run pytest --cov=futbol_ml --cov-report=term-missing
+```

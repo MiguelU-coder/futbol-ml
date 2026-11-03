@@ -1,0 +1,25 @@
+team_id;team_name;short_name;city;city_latitude;city_longitude;map_latitude;map_longitude;stadium_id
+1;Aguilas Doradas Rionegro;Aguilas Doradas;Rionegro;6.1467;-75.3727;6.1467;-75.3727;1
+2;Alianza Petrolera;Alianza;Barrancabermeja;7.0728;-73.8646;7.0728;-73.8646;4
+3;America de Cali;America;Cali;3.4298;-76.5410;3.4298;-76.5410;17
+4;Atletico Bucaramanga;Bucaramanga;Bucaramanga;7.1365;-73.1167;7.1365;-73.1167;5
+5;Atletico Nacional;Nacional;Medellin;6.2442;-75.5812;6.2442;-75.5812;2
+6;Boyaca Chico F.C.;Chico;Tunja;5.5420;-73.3534;5.5420;-73.3534;12
+7;Club Llaneros;Llaneros;Villavicencio;4.1398;-73.6203;4.1398;-73.6203;3
+8;Cucuta Deportivo;Cucuta;Cucuta;7.8946;-72.5018;7.8946;-72.5018;9
+9;Deportes Tolima;Tolima;Ibague;4.4297;-75.2181;4.4297;-75.2181;13
+10;Deportivo Cali;Cali;Cali;3.5215;-76.4165;3.5215;-76.4165;7
+11;Deportivo Independiente Medellín;DIM;Medellin;6.2442;-75.5812;6.2442;-75.5912;2
+12;Deportivo Pasto;Pasto;Pasto;1.1978;-77.2779;1.1978;-77.2779;6
+13;Deportivo Pereira;Pereira;Pereira;4.8044;-75.7520;4.8044;-75.7520;10
+14;Fortaleza CEIF;Fortaleza;Bogota;4.7110;-74.0721;4.7110;-74.0721;14
+15;Independiente Santa Fe;Santa Fe;Bogota;4.7110;-74.0721;4.7110;-74.0821;8
+16;Internacional de Bogotá;Internacional;Bogota;4.7110;-74.0721;4.7110;-74.0921;14
+17;Jaguares de Cordoba;Jaguares;Monteria;8.7114;-75.8283;8.7114;-75.8283;11
+18;Junior de Barranquilla;Junior;Barranquilla;10.9269;-74.8003;10.9269;-74.8003;15
+19;Millonarios F.C.;Millonarios;Bogota;4.7110;-74.0721;4.7110;-74.1021;8
+20;Once Caldas;Once Caldas;Manizales;5.0569;-75.4900;5.0569;-75.4900;16
+21;Atlético Huila;Huila;Neiva;2.9273;-75.2819;2.9273;-75.2819;22
+22;Envigado F.C.;Envigado;Envigado;6.1759;-75.5917;6.1759;-75.5917;23
+23;Patriotas Boyacá;Patriotas;Tunja;5.5420;-73.3534;5.5420;-73.3534;12
+24;Unión Magdalena;Unión;Santa Marta;11.2408;-74.1990;11.2408;-74.1990;24

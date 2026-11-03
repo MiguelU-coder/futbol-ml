@@ -1,0 +1,54 @@
+import numpy as np
+import pytest
+
+from futbol_ml.backtest import summarize, walk_forward
+from futbol_ml.features.matches import build_match_features, is_finished
+from futbol_ml.models.match_model import MODEL_COLUMNS, MatchModel, train_and_evaluate
+
+
+@pytest.fixture(scope="module")
+def features(matches):
+    return build_match_features(matches)
+
+
+@pytest.mark.parametrize("kind", ["poisson", "xgb"])
+def test_both_models_beat_baseline(features, kind):
+    model, metrics = train_and_evaluate(features, kind=kind)
+    assert model.kind == kind
+    assert metrics["log_loss"] < metrics["log_loss_baseline"]
+
+
+@pytest.mark.parametrize("kind", ["poisson", "xgb"])
+def test_contributions_add_up_to_prediction(features, kind):
+    played = features[is_finished(features)]
+    model = MatchModel.fit(played, kind=kind)
+    sample = played.tail(5)
+    for side, col in (("home", "xg_home"), ("away", "xg_away")):
+        contrib = model.contributions(sample, side)
+        assert list(contrib.columns) == MODEL_COLUMNS + ["base"]
+        np.testing.assert_allclose(np.exp(contrib.sum(axis=1)), model.predict(sample)[col], rtol=1e-4)
+
+
+def test_unknown_model_kind(features):
+    with pytest.raises(ValueError, match="desconocido"):
+        MatchModel.fit(features[is_finished(features)], kind="random_forest")
+
+
+def test_walk_forward_only_uses_past(features):
+    preds = walk_forward(features, ("poisson",), min_train=200)
+    assert set(preds["model"]) == {"base", "poisson"}
+    played = features[is_finished(features)].set_index("fixture_id")
+    first_month = preds["month"].min()
+    first_test_date = played.loc[preds[preds["month"] == first_month]["fixture_id"], "date"].min()
+    n_before = (played["date"] < first_test_date.normalize().replace(day=1)).sum()
+    assert n_before >= 200
+    probs = preds[["p_home", "p_draw", "p_away"]].sum(axis=1)
+    np.testing.assert_allclose(probs, 1, atol=1e-6)
+    table = summarize(preds)
+    assert table.loc["poisson", "log_loss"] < table.loc["base", "log_loss"]
+    assert "season" in summarize(preds, by="season").index.names
+
+
+def test_walk_forward_needs_enough_data(features):
+    with pytest.raises(ValueError, match="suficientes"):
+        walk_forward(features.head(100), ("poisson",))

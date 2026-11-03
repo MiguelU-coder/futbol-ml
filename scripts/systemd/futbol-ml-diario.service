@@ -1,0 +1,8 @@
+[Unit]
+Description=futbol-ml: resultados, reentrenamiento y notebook
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Proyectos/futbol-ml
+ExecStart=%h/Proyectos/futbol-ml/scripts/actualizar.sh diario
+TimeoutStartSec=30min

@@ -1,0 +1,25 @@
+stadium_id;stadium_name;city;latitude;longitude;capacity
+1;Estadio Alberto Grisales;Rionegro;6.1467;-75.3727;14000
+2;Estadio Atanasio Girardot;Medellin;6.2569;-75.5903;44826
+3;Estadio Bello Horizonte;Villavicencio;4.1398;-73.6203;15000
+4;Estadio Armando Maestre Pavajeau;Valledupar;10.4656;-73.2495;11000
+5;Estadio Departamental Americo Montanini;Bucaramanga;7.1365;-73.1167;28000
+6;Estadio Departamental Libertad;Pasto;1.1978;-77.2779;28000
+7;Estadio Deportivo Cali (Palmaseca);Cali;3.5215;-76.4165;52000
+8;Estadio El Campin;Bogota;4.6458;-74.0775;39000
+9;Estadio General Santander;Cucuta;7.8946;-72.5018;42901
+10;Estadio Hernan Ramírez Villegas;Pereira;4.8044;-75.7520;30297
+11;Estadio Municipal de Monteria (Jaraguay);Monteria;8.7114;-75.8283;12000
+12;Estadio La Independencia;Tunja;5.5420;-73.3534;25000
+13;Estadio Manuel Murillo Toro;Ibagué;4.4297;-75.2181;28100
+14;Estadio Metropolitano de Techo;Bogota;4.6234;-74.1357;10000
+15;Estadio Metropolitano Roberto Melendez;Barranquilla;10.9269;-74.8003;46692
+16;Estadio Palogrande;Manizales;5.0569;-75.4900;31611
+17;Estadio Pascual Guerrero;Cali;3.4298;-76.5410;37899
+18;Estadio Daniel Villa Zapata;Barrancabermeja;7.0728;-73.8646;10400
+19;Estadio Cincuentenario “Arturo Bustamante”;Medellin;6.2703;-75.5667;4000
+20;Estadio Romelio Martinez;Barranquilla;10.9938;-74.8070;11000
+21;Estadio Metropolitano Ciudad de Itagui (Ditaires);Itagui;6.1693;-75.6268;12000
+22;Estadio Guillermo Plazas Alcid;Neiva;2.9373;-75.2815;22000
+23;Estadio Polideportivo Sur;Envigado;6.1663;-75.5864;12000
+24;Estadio Sierra Nevada;Santa Marta;11.2196;-74.1866;16000

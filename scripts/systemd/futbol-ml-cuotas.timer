@@ -1,0 +1,10 @@
+[Unit]
+Description=futbol-ml: cuotas cada 2 horas
+
+[Timer]
+OnCalendar=*-*-* 00/2:05:00
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
