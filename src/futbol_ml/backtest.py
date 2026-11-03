@@ -7,6 +7,8 @@ puede tener suerte; el walk-forward evalúa muchos cortes seguidos.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 
@@ -21,6 +23,7 @@ MIN_TRAIN_MATCHES = 300
 def walk_forward(
     features: pd.DataFrame, kinds: tuple[str, ...], cfg: MatchModelConfig = MatchModelConfig(),
     start: str | None = None, min_train: int = MIN_TRAIN_MATCHES,
+    half_lives: tuple[float | None, ...] = (None,),
 ) -> pd.DataFrame:
     """Predicciones fuera de muestra, una fila por partido y modelo.
 
@@ -28,6 +31,8 @@ def walk_forward(
     local/empate/visitante, que es lo mínimo que un modelo debe superar. Con
     `cfg.dixon_coles`, cada modelo sale dos veces con los mismos λ: "<modelo>"
     (Poisson independiente, ρ = 0) y "<modelo>+dc" (con el ρ estimado ese mes).
+    Cada vida media de `half_lives` distinta de None añade las mismas variantes
+    con peso por recencia, con el sufijo "+t<días>d".
     """
     played = features[is_finished(features)].sort_values("date")
     months = played["date"].dt.tz_convert(None).dt.to_period("M")
@@ -40,13 +45,18 @@ def walk_forward(
         y = outcome_label(test)
         base = outcome_label(train).value_counts(normalize=True).reindex(OUTCOMES, fill_value=1e-6)
         rows.append(_rows(test, y, "base", np.tile(base.to_numpy(), (len(test), 1)), month))
-        for kind in kinds:
-            model = MatchModel.fit(train, cfg, kind)
-            variants = [(kind, 0.0)] + ([(f"{kind}+dc", model.rho)] if cfg.dixon_coles else [])
+        for kind, half_life in ((k, h) for k in kinds for h in half_lives):
+            model = MatchModel.fit(train, replace(cfg, half_life_days=half_life), kind)
+            suffix = "" if half_life is None else f"+t{half_life:g}d"
+            variants = [(f"{kind}{suffix}", 0.0)]
+            if cfg.dixon_coles:
+                variants.append((f"{kind}+dc{suffix}", model.rho))
             for name, rho in variants:
                 pred = model.predict(test, rho=rho)
                 rows.append(_rows(test, y, name, pred[["p_home", "p_draw", "p_away"]].to_numpy(), month)
-                            .assign(rho=rho, **_goal_markets(test, pred, rho)))
+                            .assign(rho=rho, xg_home=pred["xg_home"].to_numpy(), xg_away=pred["xg_away"].to_numpy(),
+                                    home_goals=test["home_goals"].to_numpy(), away_goals=test["away_goals"].to_numpy(),
+                                    **_goal_markets(test, pred, rho)))
     if not rows:
         raise ValueError("No hay suficientes partidos para el backtest; carga más temporadas.")
     return pd.concat(rows, ignore_index=True)

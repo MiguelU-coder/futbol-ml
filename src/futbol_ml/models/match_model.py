@@ -83,25 +83,43 @@ def _model_inputs(frame: pd.DataFrame) -> pd.DataFrame:
 RHO_LIMIT = 0.3  # |ρ| razonable; en ligas europeas suele salir entre -0.15 y 0
 
 
-def fit_rho(home_goals, away_goals, lambda_home, lambda_away) -> float:
+def recency_weights(dates: pd.Series, half_life_days: float | None) -> np.ndarray | None:
+    """Peso 0.5^(antigüedad / vida media), con antigüedad contada desde el partido más reciente."""
+    if half_life_days is None:
+        return None
+    age = (dates.max() - dates).dt.total_seconds().to_numpy() / 86400
+    return 0.5 ** (age / half_life_days)
+
+
+def fit_rho(home_goals, away_goals, lambda_home, lambda_away, weights=None) -> float:
     """ρ de Dixon-Coles por máxima verosimilitud con los λ fijos.
 
     La parte de Poisson de la verosimilitud no depende de ρ, así que basta con
-    maximizar la suma de log τ (τ conserva la probabilidad total).
+    maximizar la suma (ponderada) de log τ (τ conserva la probabilidad total).
     """
     x, y = np.asarray(home_goals, float), np.asarray(away_goals, float)
     lh, la = np.asarray(lambda_home, float), np.asarray(lambda_away, float)
+    w = np.ones_like(x) if weights is None else np.asarray(weights, float)
     low, high = rho_bounds(lh, la)
     low, high = max(low + 1e-6, -RHO_LIMIT), min(high - 1e-6, RHO_LIMIT)
     if low >= high:
         return 0.0
     low_score = (x <= 1) & (y <= 1)  # solo estos marcadores tienen τ ≠ 1
-    x, y, lh, la = x[low_score], y[low_score], lh[low_score], la[low_score]
+    x, y, lh, la, w = x[low_score], y[low_score], lh[low_score], la[low_score], w[low_score]
 
     def neg_loglik(rho: float) -> float:
-        return -float(np.sum(np.log(dixon_coles_tau(x, y, lh, la, rho))))
+        return -float(np.sum(w * np.log(dixon_coles_tau(x, y, lh, la, rho))))
 
     return float(minimize_scalar(neg_loglik, bounds=(low, high), method="bounded").x)
+
+
+def _fit_regressor(kind: str, x: pd.DataFrame, y: pd.Series, weights: np.ndarray | None):
+    model = _make_regressor(kind)
+    if weights is None:
+        return model.fit(x, y)
+    if kind == "poisson":
+        return model.fit(x, y, poissonregressor__sample_weight=weights)
+    return model.fit(x, y, sample_weight=weights)
 
 
 def _make_regressor(kind: str) -> Pipeline | XGBRegressor:
@@ -133,9 +151,10 @@ class MatchModel:
     def fit(cls, train: pd.DataFrame, cfg: MatchModelConfig = MatchModelConfig(), kind: str = "poisson") -> "MatchModel":
         x = _model_inputs(train)
         y_home, y_away = train["home_goals"].astype(float), train["away_goals"].astype(float)
-        home = _make_regressor(kind).fit(x, y_home)
-        away = _make_regressor(kind).fit(x, y_away)
-        rho = fit_rho(y_home, y_away, home.predict(x), away.predict(x)) if cfg.dixon_coles else 0.0
+        weights = recency_weights(train["date"], cfg.half_life_days)
+        home = _fit_regressor(kind, x, y_home, weights)
+        away = _fit_regressor(kind, x, y_away, weights)
+        rho = fit_rho(y_home, y_away, home.predict(x), away.predict(x), weights) if cfg.dixon_coles else 0.0
         return cls(home, away, cfg, kind, rho)
 
     def contributions(self, frame: pd.DataFrame, side: str) -> pd.DataFrame:

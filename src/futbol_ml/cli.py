@@ -12,9 +12,10 @@ import numpy as np
 import pandas as pd
 from dotenv import find_dotenv, load_dotenv
 
-from futbol_ml import config, storage
+from futbol_ml import config, evaluation, storage
 from futbol_ml.api_client import ApiFootballClient, ApiFootballError
-from futbol_ml.config import DEFAULT_SOURCE, LEAGUES, SOURCE_LEAGUES, PlayerModelConfig, get_api_key, resolve_league
+from futbol_ml.config import (DEFAULT_SOURCE, LEAGUES, SOURCE_LEAGUES, MatchModelConfig, PlayerModelConfig,
+                              get_api_key, resolve_league)
 from futbol_ml.features.matches import build_match_features, is_finished
 from futbol_ml.features.players import build_player_features
 from futbol_ml.features.teams import team_table
@@ -103,7 +104,8 @@ def cmd_import_data(args: argparse.Namespace) -> None:
 def cmd_train(args: argparse.Namespace) -> None:
     config.ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
     if args.target in ("matches", "all"):
-        model, metrics = match_model.train_and_evaluate(_match_features(), kind=args.model)
+        cfg = MatchModelConfig(half_life_days=args.half_life)
+        model, metrics = match_model.train_and_evaluate(_match_features(), cfg, kind=args.model)
         joblib.dump(model, _model_file("match"))
         _print_metrics(f"Modelo de partidos [{args.model}] (corte temporal 80/20, menor log_loss/brier es mejor)", metrics)
         print(f"  rho Dixon-Coles (con todos los partidos): {model.rho:+.4f}")
@@ -118,7 +120,8 @@ def cmd_backtest(args: argparse.Namespace) -> None:
     if args.league:
         features = features[features["league_id"] == resolve_league(args.league)]
     print(f"Walk-forward mes a mes con {args.models} (reentrena cada mes; puede tardar un poco)...")
-    preds = walk_forward(features, tuple(args.models), start=args.start)
+    half_lives = (None, *args.half_life)
+    preds = walk_forward(features, tuple(args.models), start=args.start, half_lives=half_lives)
     config.ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
     out = config.ARTIFACTS_DIR / "backtest.csv"
     preds.to_csv(out, index=False)
@@ -127,6 +130,10 @@ def cmd_backtest(args: argparse.Namespace) -> None:
     print("\nPor temporada")
     print(summarize(preds, by="season").round(4).to_string())
     print(f"\nPredicciones fuera de muestra guardadas en {out}")
+    print("\nCONCLUSIONES (intervalos del 95 % con bootstrap por meses; detalle y gráficas en "
+          "notebooks/evaluacion_modelo.ipynb)")
+    for note in evaluation.recommendations(evaluation.per_match_scores(preds)):
+        print(" -", note.replace("**", "").replace("`", ""))
 
 
 def _explain_side(model: match_model.MatchModel, row: pd.DataFrame, side: str, top: int) -> None:
@@ -410,11 +417,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--target", choices=["matches", "players", "all"], default="matches")
     p.add_argument("--model", choices=match_model.MODEL_KINDS, default=match_model.DEFAULT_KIND,
                    help=f"Modelo de partidos (por defecto {match_model.DEFAULT_KIND})")
+    p.add_argument("--half-life", type=float, default=None,
+                   help="Peso por recencia: días en que un partido pasa a contar la mitad (por defecto, sin peso)")
     p.set_defaults(func=cmd_train)
 
     p = sub.add_parser("backtest", help="Walk-forward mes a mes: compara modelos fuera de muestra")
     p.add_argument("--models", nargs="+", choices=match_model.MODEL_KINDS, default=list(match_model.MODEL_KINDS))
     p.add_argument("--start", help="Primer mes a evaluar, p. ej. 2024-07 (por defecto tras 300 partidos)")
+    p.add_argument("--half-life", type=float, nargs="*", default=[],
+                   help="Vidas medias (días) del peso por recencia a comparar, p. ej. 180 365")
     p.add_argument("--league")
     p.set_defaults(func=cmd_backtest)
 

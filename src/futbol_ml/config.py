@@ -43,6 +43,9 @@ class MatchModelConfig:
     form_window: int = 5
     # Corrección de Dixon-Coles a la matriz de marcadores (ρ se estima al entrenar).
     dixon_coles: bool = True
+    # Peso por recencia: un partido de hace `half_life_days` días cuenta la mitad que uno de hoy.
+    # None = todos pesan igual. Se elige con `futbol-ml backtest --half-life ...`.
+    half_life_days: float | None = None
     max_goals: int = 10
     test_fraction: float = 0.2
 

@@ -53,6 +53,21 @@ Backtest walk-forward, Liga BetPlay 2023–2026 (1311 partidos fuera de muestra,
 
 **Dixon-Coles.** Los goles de los dos equipos no son del todo independientes: suele haber más 0-0 y 1-1 (y menos 1-0/0-1) de lo que da el producto de dos Poisson. Al entrenar se estima un parámetro ρ que corrige esos cuatro marcadores (`train` lo muestra; ρ < 0 = más empates bajos) y se aplica a todos los mercados. Se desactiva con `MatchModelConfig(dixon_coles=False)`. El backtest muestra cada modelo con los mismos goles esperados sin corrección (`poisson`) y con ella (`poisson+dc`), y además del log loss 1X2 da `ll_o2.5` (más/menos 2.5) y `ll_marcador` (marcador exacto), los mercados donde más se nota. *Pendiente: medirlo con los datos reales de la Liga BetPlay.*
 
+**Peso por recencia.** `--half-life 365` hace que un partido de hace un año cuente la mitad que uno de hoy (las plantillas cambian cada torneo). El backtest lo compara con `--half-life 180 365` (variantes `+t180d`, `+t365d`) y `train --half-life 365` lo usa en el modelo final si compensa.
+
+### Evaluación con estadística firme
+
+`backtest` termina con **conclusiones en palabras** (qué modelo usar, si cada añadido mejora de verdad, sesgos de calibración). El detalle con gráficas está en [`notebooks/evaluacion_modelo.ipynb`](notebooks/evaluacion_modelo.ipynb):
+
+- Log loss, **RPS** (la métrica estándar en fútbol), más/menos 2.5 y marcador exacto, cada una con **intervalo del 95 %** (bootstrap remuestreando meses enteros).
+- **Comparaciones pareadas** partido a partido: una mejora solo cuenta si todo su intervalo queda del lado bueno.
+- Ventaja acumulada en el tiempo, **calibración** 1X2 y más de 2.5 goles con intervalos de Wilson, y marcadores bajos frente a Dixon-Coles.
+
+```bash
+uv run futbol-ml backtest --models poisson --half-life 365
+uv run jupyter nbconvert --execute --inplace notebooks/evaluacion_modelo.ipynb
+```
+
 ## Apuestas: mercados y valor esperado
 
 `predict` muestra, además del 1X2, la probabilidad de más de 2.5 goles (`o2.5`), de que ambos marquen (`btts`) y el marcador más probable. `value` compara el modelo con las cuotas de un partido:
@@ -128,6 +143,7 @@ uv run --group notebook jupyter lab notebooks/
 | `storage.py` | SQLite en `data/futbol.db`. Volver a cargar una liga y temporada reemplaza sus datos. |
 | `features/matches.py` | Elo (con ventaja de local y margen de goles) y forma de los últimos 5 partidos, calculados **solo con partidos anteriores**. |
 | `models/match_model.py` | Dos regresiones de Poisson (goles del local y del visitante) que se convierten en P(local/empate/visitante), con la corrección de Dixon-Coles (ρ). Se evalúa con un corte temporal contra la frecuencia histórica. |
+| `evaluation.py`, `evaluation_plots.py` | Intervalos de confianza, comparaciones pareadas, calibración, recomendaciones automáticas y sus gráficas. |
 | `features/teams.py` | Tabla por equipo (PJ, G, E, P, GF, GC, DG, puntos, forma de los últimos 5) y Elo actual con toda la historia cargada. |
 | `reference.py` | Importa tus CSV (Windows-1252, fechas de Excel), traduce los equipos a los de TheSportsDB (`TEAM_ALIASES`) y empareja cada partido con su estadio. |
 | `features/venues.py` | Distancia de viaje de local y visitante, cancha neutral y capacidad del estadio. |
