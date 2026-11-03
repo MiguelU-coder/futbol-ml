@@ -108,7 +108,8 @@ def cmd_train(args: argparse.Namespace) -> None:
         model, metrics = match_model.train_and_evaluate(_match_features(), cfg, kind=args.model)
         joblib.dump(model, _model_file("match"))
         _print_metrics(f"Modelo de partidos [{args.model}] (corte temporal 80/20, menor log_loss/brier es mejor)", metrics)
-        print(f"  rho Dixon-Coles (con todos los partidos): {model.rho:+.4f}")
+        if cfg.dixon_coles:
+            print(f"  rho Dixon-Coles (con todos los partidos): {model.rho:+.4f}")
     if args.target in ("players", "all"):
         model, metrics = player_model.train_and_evaluate(build_player_features(storage.load_players()))
         joblib.dump(model, _model_file("player"))

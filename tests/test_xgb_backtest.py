@@ -1,7 +1,10 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from futbol_ml.backtest import summarize, walk_forward
+from futbol_ml.config import MatchModelConfig
 from futbol_ml.features.matches import build_match_features, is_finished
 from futbol_ml.models.match_model import MODEL_COLUMNS, MatchModel, train_and_evaluate
 
@@ -52,3 +55,9 @@ def test_walk_forward_only_uses_past(features):
 def test_walk_forward_needs_enough_data(features):
     with pytest.raises(ValueError, match="suficientes"):
         walk_forward(features.head(100), ("poisson",))
+
+
+def test_dixon_coles_off_by_default_but_estimable(features):
+    played = features[is_finished(features)]
+    assert MatchModel.fit(played).rho == 0.0
+    assert MatchModel.fit(played, replace(MatchModelConfig(), dixon_coles=True)).rho != 0.0

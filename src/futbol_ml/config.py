@@ -42,9 +42,13 @@ class MatchModelConfig:
     elo_promoted_offset: float = -80.0
     form_window: int = 5
     # Corrección de Dixon-Coles a la matriz de marcadores (ρ se estima al entrenar).
-    dixon_coles: bool = True
+    # Backtest Liga BetPlay 2023-2026 (1313 partidos, Poisson): empeora el marcador exacto
+    # (+0.0038 log loss, IC 95 % +0.0002 a +0.0080) y no mejora el 1X2 → desactivada.
+    # La Liga BetPlay tiene menos 0-0 de lo que da Poisson (9.8 % frente a 10.7 %) y ρ < 0 los sube.
+    dixon_coles: bool = False
     # Peso por recencia: un partido de hace `half_life_days` días cuenta la mitad que uno de hoy.
     # None = todos pesan igual. Se elige con `futbol-ml backtest --half-life ...`.
+    # Backtest 2023-2026: 365 días empeora el 1X2 (+0.0031, IC +0.0011 a +0.0050) y 180 más → sin peso.
     half_life_days: float | None = None
     max_goals: int = 10
     test_fraction: float = 0.2

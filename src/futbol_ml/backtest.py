@@ -28,9 +28,9 @@ def walk_forward(
     """Predicciones fuera de muestra, una fila por partido y modelo.
 
     Además de los modelos pedidos incluye "base": la frecuencia histórica de
-    local/empate/visitante, que es lo mínimo que un modelo debe superar. Con
-    `cfg.dixon_coles`, cada modelo sale dos veces con los mismos λ: "<modelo>"
-    (Poisson independiente, ρ = 0) y "<modelo>+dc" (con el ρ estimado ese mes).
+    local/empate/visitante, que es lo mínimo que un modelo debe superar. Cada
+    modelo sale dos veces con los mismos λ: "<modelo>" (Poisson independiente,
+    ρ = 0) y "<modelo>+dc" (con el ρ estimado ese mes), sea cual sea `cfg.dixon_coles`.
     Cada vida media de `half_lives` distinta de None añade las mismas variantes
     con peso por recencia, con el sufijo "+t<días>d".
     """
@@ -46,12 +46,9 @@ def walk_forward(
         base = outcome_label(train).value_counts(normalize=True).reindex(OUTCOMES, fill_value=1e-6)
         rows.append(_rows(test, y, "base", np.tile(base.to_numpy(), (len(test), 1)), month))
         for kind, half_life in ((k, h) for k in kinds for h in half_lives):
-            model = MatchModel.fit(train, replace(cfg, half_life_days=half_life), kind)
+            model = MatchModel.fit(train, replace(cfg, half_life_days=half_life, dixon_coles=True), kind)
             suffix = "" if half_life is None else f"+t{half_life:g}d"
-            variants = [(f"{kind}{suffix}", 0.0)]
-            if cfg.dixon_coles:
-                variants.append((f"{kind}+dc{suffix}", model.rho))
-            for name, rho in variants:
+            for name, rho in ((f"{kind}{suffix}", 0.0), (f"{kind}+dc{suffix}", model.rho)):
                 pred = model.predict(test, rho=rho)
                 rows.append(_rows(test, y, name, pred[["p_home", "p_draw", "p_away"]].to_numpy(), month)
                             .assign(rho=rho, xg_home=pred["xg_home"].to_numpy(), xg_away=pred["xg_away"].to_numpy(),
