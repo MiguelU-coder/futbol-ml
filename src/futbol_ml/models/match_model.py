@@ -5,7 +5,9 @@ Dos variantes con la misma salida (goles esperados λ):
 - "xgb": XGBoost con objetivo Poisson; capta relaciones no lineales e interacciones.
 
 De los goles esperados se obtienen las probabilidades 1X2 (y el resto de mercados)
-con una matriz de Poisson independiente. Se evalúa con un corte temporal.
+con una matriz de Poisson con la corrección de Dixon-Coles (ρ, ver markets.py),
+que se estima por máxima verosimilitud sobre los partidos de entrenamiento con
+los λ ya ajustados. Se evalúa con un corte temporal.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize_scalar
 from scipy.stats import poisson
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import PoissonRegressor
@@ -25,6 +28,7 @@ from xgboost import XGBRegressor
 from futbol_ml.config import LEAGUES, MatchModelConfig
 from futbol_ml.features.matches import FEATURE_COLUMNS, is_finished, outcome_label
 from futbol_ml.features.venues import VENUE_COLUMNS
+from futbol_ml.markets import dixon_coles_tau, rho_bounds
 
 # div_*: indicador de liga (cada liga tiene su propia tasa de goles y empates).
 DIV_COLUMNS = [f"div_{league_id}" for league_id in sorted(set(LEAGUES.values()))]
@@ -45,12 +49,19 @@ def _log_loss(y_true: pd.Series, probs: np.ndarray) -> float:
     return log_loss(y_true, probs[:, order], labels=sorted(OUTCOMES))
 
 
-def outcome_probabilities(lambda_home: np.ndarray, lambda_away: np.ndarray, max_goals: int) -> np.ndarray:
-    """Matriz (n, 3) con P(local), P(empate), P(visitante)."""
+def outcome_probabilities(
+    lambda_home: np.ndarray, lambda_away: np.ndarray, max_goals: int, rho: float = 0.0,
+) -> np.ndarray:
+    """Matriz (n, 3) con P(local), P(empate), P(visitante) (Dixon-Coles con `rho`)."""
     goals = np.arange(max_goals + 1)
     p_home = poisson.pmf(goals[None, :], lambda_home[:, None])
     p_away = poisson.pmf(goals[None, :], lambda_away[:, None])
     joint = p_home[:, :, None] * p_away[:, None, :]
+    if rho:
+        low = goals[:2]
+        tau = dixon_coles_tau(low[None, :, None], low[None, None, :],
+                              lambda_home[:, None, None], lambda_away[:, None, None], rho)
+        joint[:, :2, :2] *= np.clip(tau, 0, None)
     home_win = np.tril(np.ones((max_goals + 1, max_goals + 1)), -1)
     draw = np.eye(max_goals + 1)
     probs = np.stack([
@@ -67,6 +78,30 @@ def _model_inputs(frame: pd.DataFrame) -> pd.DataFrame:
     league = frame["league_id"] if "league_id" in frame else pd.Series(-1, index=frame.index)
     divs = {col: (league == int(col.removeprefix("div_"))).astype(float) for col in DIV_COLUMNS}
     return frame.assign(**missing, **divs)[MODEL_COLUMNS].astype(float)
+
+
+RHO_LIMIT = 0.3  # |ρ| razonable; en ligas europeas suele salir entre -0.15 y 0
+
+
+def fit_rho(home_goals, away_goals, lambda_home, lambda_away) -> float:
+    """ρ de Dixon-Coles por máxima verosimilitud con los λ fijos.
+
+    La parte de Poisson de la verosimilitud no depende de ρ, así que basta con
+    maximizar la suma de log τ (τ conserva la probabilidad total).
+    """
+    x, y = np.asarray(home_goals, float), np.asarray(away_goals, float)
+    lh, la = np.asarray(lambda_home, float), np.asarray(lambda_away, float)
+    low, high = rho_bounds(lh, la)
+    low, high = max(low + 1e-6, -RHO_LIMIT), min(high - 1e-6, RHO_LIMIT)
+    if low >= high:
+        return 0.0
+    low_score = (x <= 1) & (y <= 1)  # solo estos marcadores tienen τ ≠ 1
+    x, y, lh, la = x[low_score], y[low_score], lh[low_score], la[low_score]
+
+    def neg_loglik(rho: float) -> float:
+        return -float(np.sum(np.log(dixon_coles_tau(x, y, lh, la, rho))))
+
+    return float(minimize_scalar(neg_loglik, bounds=(low, high), method="bounded").x)
 
 
 def _make_regressor(kind: str) -> Pipeline | XGBRegressor:
@@ -91,13 +126,17 @@ class MatchModel:
     away_model: Pipeline | XGBRegressor
     cfg: MatchModelConfig
     kind: str = "poisson"
+    # Modelos guardados antes de Dixon-Coles no tienen este atributo y usan el valor por defecto.
+    rho: float = 0.0
 
     @classmethod
     def fit(cls, train: pd.DataFrame, cfg: MatchModelConfig = MatchModelConfig(), kind: str = "poisson") -> "MatchModel":
         x = _model_inputs(train)
-        home = _make_regressor(kind).fit(x, train["home_goals"].astype(float))
-        away = _make_regressor(kind).fit(x, train["away_goals"].astype(float))
-        return cls(home, away, cfg, kind)
+        y_home, y_away = train["home_goals"].astype(float), train["away_goals"].astype(float)
+        home = _make_regressor(kind).fit(x, y_home)
+        away = _make_regressor(kind).fit(x, y_away)
+        rho = fit_rho(y_home, y_away, home.predict(x), away.predict(x)) if cfg.dixon_coles else 0.0
+        return cls(home, away, cfg, kind, rho)
 
     def contributions(self, frame: pd.DataFrame, side: str) -> pd.DataFrame:
         """Aporte de cada variable al log de los goles esperados (valores SHAP).
@@ -118,14 +157,19 @@ class MatchModel:
         contrib = pd.DataFrame(z * glm.coef_, columns=MODEL_COLUMNS, index=frame.index)
         return contrib.assign(base=glm.intercept_)
 
-    def predict(self, frame: pd.DataFrame) -> pd.DataFrame:
+    def predict(self, frame: pd.DataFrame, rho: float | None = None) -> pd.DataFrame:
+        """λ y 1X2 por partido; la columna `rho` se pasa a markets.* para el resto de mercados.
+
+        `rho` fuerza otro valor (p. ej. 0.0 para Poisson independiente en el backtest).
+        """
+        rho = self.rho if rho is None else rho
         x = _model_inputs(frame)
         lam_home = self.home_model.predict(x)
         lam_away = self.away_model.predict(x)
-        probs = outcome_probabilities(lam_home, lam_away, self.cfg.max_goals)
+        probs = outcome_probabilities(lam_home, lam_away, self.cfg.max_goals, rho)
         return pd.DataFrame({
             "xg_home": lam_home, "xg_away": lam_away,
-            "p_home": probs[:, 0], "p_draw": probs[:, 1], "p_away": probs[:, 2],
+            "p_home": probs[:, 0], "p_draw": probs[:, 1], "p_away": probs[:, 2], "rho": rho,
         }, index=frame.index)
 
 

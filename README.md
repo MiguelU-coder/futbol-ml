@@ -51,6 +51,8 @@ uv run futbol-ml explain --home nacional --away pereira   # por qué predice eso
 
 Backtest walk-forward, Liga BetPlay 2023–2026 (1311 partidos fuera de muestra, log loss): referencia 1.068, **Poisson 1.025**, XGBoost 1.030. XGBoost gana en 2026, la temporada con más historia para entrenar: conviene repetir la comparación al sumar temporadas.
 
+**Dixon-Coles.** Los goles de los dos equipos no son del todo independientes: suele haber más 0-0 y 1-1 (y menos 1-0/0-1) de lo que da el producto de dos Poisson. Al entrenar se estima un parámetro ρ que corrige esos cuatro marcadores (`train` lo muestra; ρ < 0 = más empates bajos) y se aplica a todos los mercados. Se desactiva con `MatchModelConfig(dixon_coles=False)`. El backtest muestra cada modelo con los mismos goles esperados sin corrección (`poisson`) y con ella (`poisson+dc`), y además del log loss 1X2 da `ll_o2.5` (más/menos 2.5) y `ll_marcador` (marcador exacto), los mercados donde más se nota. *Pendiente: medirlo con los datos reales de la Liga BetPlay.*
+
 ## Apuestas: mercados y valor esperado
 
 `predict` muestra, además del 1X2, la probabilidad de más de 2.5 goles (`o2.5`), de que ambos marquen (`btts`) y el marcador más probable. `value` compara el modelo con las cuotas de un partido:
@@ -125,7 +127,7 @@ uv run --group notebook jupyter lab notebooks/
 | `ingest.py` | Convierte `/fixtures` y `/players` en tablas planas. |
 | `storage.py` | SQLite en `data/futbol.db`. Volver a cargar una liga y temporada reemplaza sus datos. |
 | `features/matches.py` | Elo (con ventaja de local y margen de goles) y forma de los últimos 5 partidos, calculados **solo con partidos anteriores**. |
-| `models/match_model.py` | Dos regresiones de Poisson (goles del local y del visitante) que se convierten en P(local/empate/visitante). Se evalúa con un corte temporal contra la frecuencia histórica. |
+| `models/match_model.py` | Dos regresiones de Poisson (goles del local y del visitante) que se convierten en P(local/empate/visitante), con la corrección de Dixon-Coles (ρ). Se evalúa con un corte temporal contra la frecuencia histórica. |
 | `features/teams.py` | Tabla por equipo (PJ, G, E, P, GF, GC, DG, puntos, forma de los últimos 5) y Elo actual con toda la historia cargada. |
 | `reference.py` | Importa tus CSV (Windows-1252, fechas de Excel), traduce los equipos a los de TheSportsDB (`TEAM_ALIASES`) y empareja cada partido con su estadio. |
 | `features/venues.py` | Distancia de viaje de local y visitante, cancha neutral y capacidad del estadio. |

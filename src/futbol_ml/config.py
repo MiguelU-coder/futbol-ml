@@ -41,6 +41,8 @@ class MatchModelConfig:
     elo_season_regression: float = 0.2
     elo_promoted_offset: float = -80.0
     form_window: int = 5
+    # Corrección de Dixon-Coles a la matriz de marcadores (ρ se estima al entrenar).
+    dixon_coles: bool = True
     max_goals: int = 10
     test_fraction: float = 0.2
 

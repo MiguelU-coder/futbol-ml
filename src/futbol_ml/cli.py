@@ -106,6 +106,7 @@ def cmd_train(args: argparse.Namespace) -> None:
         model, metrics = match_model.train_and_evaluate(_match_features(), kind=args.model)
         joblib.dump(model, _model_file("match"))
         _print_metrics(f"Modelo de partidos [{args.model}] (corte temporal 80/20, menor log_loss/brier es mejor)", metrics)
+        print(f"  rho Dixon-Coles (con todos los partidos): {model.rho:+.4f}")
     if args.target in ("players", "all"):
         model, metrics = player_model.train_and_evaluate(build_player_features(storage.load_players()))
         joblib.dump(model, _model_file("player"))
@@ -169,13 +170,14 @@ def cmd_predict(args: argparse.Namespace) -> None:
         print("No hay partidos pendientes en la base de datos.")
         return
     preds = model.predict(upcoming)
-    markets = [market_probabilities(h, a) for h, a in zip(preds["xg_home"], preds["xg_away"])]
+    lambdas = list(zip(preds["xg_home"], preds["xg_away"], preds["rho"]))
+    markets = [market_probabilities(h, a, rho) for h, a, rho in lambdas]
     extra = pd.DataFrame({
         "o2.5": [m["O2.5"] for m in markets],
         "btts": [m["BTTS"] for m in markets],
-        "marcador": [top_scores(h, a, 1)[0][0] for h, a in zip(preds["xg_home"], preds["xg_away"])],
+        "marcador": [top_scores(h, a, 1, rho)[0][0] for h, a, rho in lambdas],
     }, index=preds.index)
-    table = pd.concat([upcoming[["date", "home_name", "away_name"]], preds, extra], axis=1)
+    table = pd.concat([upcoming[["date", "home_name", "away_name"]], preds.drop(columns="rho"), extra], axis=1)
     print(table.assign(date=table["date"].dt.strftime("%Y-%m-%d")).round(3).to_string(index=False))
 
 
@@ -195,14 +197,14 @@ def cmd_value(args: argparse.Namespace) -> None:
     model: match_model.MatchModel = joblib.load(_model_file("match"))
     fixture = _find_fixture(_upcoming(_match_features(), args.league), args.home, args.away)
     pred = model.predict(fixture.to_frame().T.infer_objects()).iloc[0]
-    probs = market_probabilities(pred["xg_home"], pred["xg_away"])
+    probs = market_probabilities(pred["xg_home"], pred["xg_away"], pred["rho"])
     odds = parse_odds(args.odds)
     cfg = StakeConfig(kelly_fraction=args.kelly, max_stake=args.max_stake / 100, min_edge=args.min_ev / 100)
     bets = evaluate_bets(probs, odds, cfg, args.bankroll)
 
     print(f"{fixture.home_name} vs {fixture.away_name} — {fixture.date:%Y-%m-%d %H:%M} UTC")
     print(f"Goles esperados: {pred.xg_home:.2f} - {pred.xg_away:.2f}   "
-          f"Marcadores más probables: {', '.join(f'{s} ({p:.0%})' for s, p in top_scores(pred.xg_home, pred.xg_away, 3))}")
+          f"Marcadores más probables: {', '.join(f'{s} ({p:.0%})' for s, p in top_scores(pred.xg_home, pred.xg_away, 3, pred.rho))}")
     _, margins = fair_probabilities(odds)
     for group, margin in margins.items():
         print(f"Margen de la casa en {group}: {margin:.1%}")
@@ -282,7 +284,7 @@ def cmd_slate(args: argparse.Namespace) -> None:
         fecha=lambda d: d["date"].dt.strftime("%m-%d %H:%M"),
         elo=lambda d: d["home_elo"].round().astype(int).astype(str) + "-" + d["away_elo"].round().astype(int).astype(str),
         p1=wide["1"], pX=wide["X"], p2=wide["2"], o25=wide["O2.5"], btts=wide["BTTS"],
-        marcador=[top_scores(h, a, 1)[0][0] for h, a in zip(preds["xg_home"], preds["xg_away"])],
+        marcador=[top_scores(h, a, 1, rho)[0][0] for h, a, rho in zip(preds["xg_home"], preds["xg_away"], preds["rho"])],
         cuotas=has_odds.map({True: "sí", False: "no"}),
     )
     print(f"\nPREDICCIONES (probabilidad final = {cfg.model_weight:.0%} modelo + {1 - cfg.model_weight:.0%} mercado "

@@ -36,7 +36,7 @@ def test_unknown_model_kind(features):
 
 def test_walk_forward_only_uses_past(features):
     preds = walk_forward(features, ("poisson",), min_train=200)
-    assert set(preds["model"]) == {"base", "poisson"}
+    assert set(preds["model"]) == {"base", "poisson", "poisson+dc"}
     played = features[is_finished(features)].set_index("fixture_id")
     first_month = preds["month"].min()
     first_test_date = played.loc[preds[preds["month"] == first_month]["fixture_id"], "date"].min()
