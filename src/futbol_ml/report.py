@@ -19,7 +19,7 @@ from futbol_ml import jornada, portfolio
 from futbol_ml.betting import kelly_fraction
 from futbol_ml.models.match_model import MatchModel
 
-GUIDE_SELECTIONS = ["1", "X", "2", "O2.5", "U2.5", "BTTS", "NOBTTS"]
+GUIDE_SELECTIONS = ["1", "X", "2", "1X", "X2", "12", "O2.5", "U2.5", "BTTS", "NOBTTS"]
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#4a3aa7", "#e34948"]
 INK, INK_2, GRID, SURFACE = "#0b0b0b", "#52514e", "#e6e5e0", "#fcfcfb"
 plt.rcParams.update({
@@ -41,7 +41,8 @@ class ReportInputs:
 
 
 def selection_label(selection: str, home: str, away: str) -> str:
-    labels = {"1": f"Gana {home}", "X": "Empate", "2": f"Gana {away}", "O2.5": "Más de 2.5 goles",
+    labels = {"1": f"Gana {home}", "X": "Empate", "2": f"Gana {away}",
+              "1X": f"{home} o empate", "X2": f"{away} o empate", "12": "No hay empate", "O2.5": "Más de 2.5 goles",
               "U2.5": "Menos de 2.5 goles", "BTTS": "Ambos marcan", "NOBTTS": "No marcan ambos"}
     return labels.get(selection, selection)
 
@@ -223,8 +224,10 @@ PARAM_ENV = {"bankroll": "INFORME_BANKROLL", "top": "INFORME_TOP", "days": "INFO
              "model_weight": "INFORME_MODEL_WEIGHT", "home": "INFORME_HOME", "away": "INFORME_AWAY"}
 
 
-def run_report_notebook(out_dir: Path, params: dict[str, object], template: Path = TEMPLATE) -> Path:
-    """Ejecuta el notebook del informe con `params` y guarda una copia con fecha en `out_dir`."""
+def run_report_notebook(
+    out_dir: Path, params: dict[str, object], template: Path = TEMPLATE, prefix: str = "informe_jornada",
+) -> Path:
+    """Ejecuta el notebook `template` con `params` y guarda una copia con fecha en `out_dir`."""
     try:
         import nbformat
         from nbconvert.preprocessors import ExecutePreprocessor
@@ -243,6 +246,6 @@ def run_report_notebook(out_dir: Path, params: dict[str, object], template: Path
             else:
                 os.environ[key] = value
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"informe_jornada_{pd.Timestamp.now(tz='America/Bogota'):%Y-%m-%d}.ipynb"
+    path = out_dir / f"{prefix}_{pd.Timestamp.now(tz='America/Bogota'):%Y-%m-%d}.ipynb"
     nbformat.write(nb, path)
     return path

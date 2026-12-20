@@ -76,7 +76,7 @@ def build_candidates(
         {"fixture_id": int(r.fixture_id), "partido": f"{r.home_name} vs {r.away_name}",
          "home": r.home_name, "away": r.away_name, "selection": sel, "p_modelo": p}
         for r in preds.itertuples()
-        for sel, p in market_probabilities(r.xg_home, r.xg_away).items()
+        for sel, p in market_probabilities(r.xg_home, r.xg_away, r.rho).items()
     ]
     candidates = pd.DataFrame(rows).merge(portfolio.market_consensus(odds), on=["fixture_id", "selection"], how="left")
     candidates["p_final"] = portfolio.blend(candidates["p_modelo"], candidates["p_mercado"], cfg.model_weight)

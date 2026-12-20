@@ -18,8 +18,12 @@ import pandas as pd
 
 from futbol_ml.betting import expected_value, fair_probabilities, kelly_fraction
 
-# Selecciones con mercado complementario: se les puede quitar el margen a la casa.
-BLENDABLE = {"1", "X", "2", "BTTS", "NOBTTS"} | {f"{s}{l}" for s in "OU" for l in (0.5, 1.5, 2.5, 3.5, 4.5)}
+# Doble oportunidad = suma de dos resultados del 1X2; su probabilidad sin margen sale del 1X2.
+DOUBLE_CHANCE = {"1X": ("1", "X"), "X2": ("X", "2"), "12": ("1", "2")}
+# Selecciones con probabilidad de mercado sin margen: se pueden mezclar con el modelo.
+BLENDABLE = {"1", "X", "2", "BTTS", "NOBTTS", *DOUBLE_CHANCE} | {
+    f"{s}{l}" for s in "OU" for l in (0.5, 1.5, 2.5, 3.5, 4.5)
+}
 
 
 @dataclass(frozen=True)
@@ -40,6 +44,7 @@ def market_consensus(latest_odds: pd.DataFrame) -> pd.DataFrame:
     fair_rows = []
     for (fixture, book), grp in latest_odds.groupby(["fixture_id", "sportsbook"]):
         fair, _ = fair_probabilities(dict(zip(grp["selection"], grp["odds"])))
+        fair |= {dc: fair[a] + fair[b] for dc, (a, b) in DOUBLE_CHANCE.items() if a in fair and b in fair}
         fair_rows += [{"fixture_id": fixture, "selection": sel, "p_mercado": p} for sel, p in fair.items()]
     best = latest_odds.groupby(["fixture_id", "selection"], as_index=False)["odds"].max().rename(
         columns={"odds": "mejor_cuota"})
@@ -65,6 +70,8 @@ def build_slate(candidates: pd.DataFrame, cfg: PortfolioConfig = PortfolioConfig
     `candidates`: fixture_id, partido, selection, p_modelo, p_mercado, mejor_cuota.
     """
     cand = candidates[candidates["selection"].isin(BLENDABLE) & candidates["mejor_cuota"].notna()].copy()
+    # Sin 1X2 de la misma casa no hay probabilidad de mercado para la doble oportunidad: no se apuesta.
+    cand = cand[~(cand["selection"].isin(DOUBLE_CHANCE) & cand["p_mercado"].isna())]
     cand["p_final"] = blend(cand["p_modelo"], cand["p_mercado"], cfg.model_weight)
     cand["ev"] = expected_value(cand["p_final"], cand["mejor_cuota"])
     cand["ev_si_mercado"] = expected_value(cand["p_mercado"], cand["mejor_cuota"])

@@ -13,6 +13,11 @@ MATCHES_TABLE = "matches"
 PLAYERS_TABLE = "player_seasons"
 REFERENCE_TABLES = ("stadiums", "team_venues", "match_venues")
 ODDS_TABLE = "odds_snapshots"
+TEAM_STATS_TABLE = "team_season_stats"
+MATCH_STATS_TABLE = "match_stats"  # ESPN: tiros, córners, tarjetas y xG por partido
+SHOTS_TABLE = "shots"              # ESPN: un tiro por fila, con su xG
+# Columnas de match_stats que load_matches añade a cada partido (NaN si no hay datos).
+MATCH_STAT_COLUMNS = [f"{side}_{stat}" for stat in ("xg", "shots", "sot", "corners") for side in ("home", "away")]
 
 
 def _connect(db_path: Path | None) -> sqlite3.Connection:
@@ -50,7 +55,12 @@ def load_matches(db_path: Path | None = None) -> pd.DataFrame:
         if not _table_exists(conn, MATCHES_TABLE):
             raise FileNotFoundError("No hay partidos guardados. Ejecuta `futbol-ml ingest` o `futbol-ml demo`.")
         frame = pd.read_sql(f"SELECT * FROM {MATCHES_TABLE}", conn)
-    return frame.assign(date=pd.to_datetime(frame["date"], utc=True, format="mixed"))
+        stats = (pd.read_sql(f"SELECT fixture_id, league_id, {', '.join(MATCH_STAT_COLUMNS)} FROM {MATCH_STATS_TABLE}",
+                             conn) if _table_exists(conn, MATCH_STATS_TABLE) else None)
+    frame = frame.assign(date=pd.to_datetime(frame["date"], utc=True, format="mixed"))
+    if stats is None:
+        return frame.assign(**{col: float("nan") for col in MATCH_STAT_COLUMNS})
+    return frame.merge(stats, on=["fixture_id", "league_id"], how="left")
 
 
 def load_players(db_path: Path | None = None) -> pd.DataFrame:
@@ -60,11 +70,34 @@ def load_players(db_path: Path | None = None) -> pd.DataFrame:
         return pd.read_sql(f"SELECT * FROM {PLAYERS_TABLE}", conn)
 
 
+def load_team_stats(db_path: Path | None = None) -> pd.DataFrame:
+    with _connect(db_path) as conn:
+        if not _table_exists(conn, TEAM_STATS_TABLE):
+            raise FileNotFoundError("No hay tarjetas por equipo guardadas. Ejecuta `futbol-ml fbref-stats`.")
+        return pd.read_sql(f"SELECT * FROM {TEAM_STATS_TABLE}", conn)
+
+
+def load_table(table: str, db_path: Path | None = None) -> pd.DataFrame:
+    """Tabla entera; vacía si todavía no existe."""
+    with _connect(db_path) as conn:
+        if not _table_exists(conn, table):
+            return pd.DataFrame()
+        return pd.read_sql(f"SELECT * FROM {table}", conn)
+
+
+def replace_table(frame: pd.DataFrame, table: str, db_path: Path | None = None) -> int:
+    """Reemplaza la tabla entera (para recalcular columnas derivadas, como el xG)."""
+    to_store = frame.assign(date=frame["date"].astype(str)) if "date" in frame else frame
+    with _connect(db_path) as conn:
+        to_store.to_sql(table, conn, if_exists="replace", index=False)
+    return len(frame)
+
+
 def delete_league(league_id: int, db_path: Path | None = None) -> int:
     """Borra todos los partidos y jugadores de una liga. Devuelve las filas borradas."""
     deleted = 0
     with _connect(db_path) as conn:
-        for table in (MATCHES_TABLE, PLAYERS_TABLE):
+        for table in (MATCHES_TABLE, PLAYERS_TABLE, TEAM_STATS_TABLE, MATCH_STATS_TABLE, SHOTS_TABLE):
             if _table_exists(conn, table):
                 deleted += conn.execute(f"DELETE FROM {table} WHERE league_id=?", (league_id,)).rowcount
     return deleted
