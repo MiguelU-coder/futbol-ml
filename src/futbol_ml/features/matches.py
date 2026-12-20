@@ -1,9 +1,20 @@
-"""Variables previas al partido (Elo y forma reciente) sin fuga de información.
+"""Variables previas al partido (Elo, forma reciente, xG y descanso) sin fuga de información.
 
 Los partidos se recorren en orden cronológico, como si se viviera cada fecha:
 antes del partido se toma una foto del estado de los dos equipos (una fila de
 variables) y después se actualiza ese estado con el resultado. Así el modelo
 nunca ve el futuro, y los partidos pendientes quedan con sus variables listas.
+
+El xG y los tiros a puerta (columnas home_xg, home_sot... que añade
+storage.load_matches desde ESPN) miden mejor el nivel que los goles: un equipo que
+genera mucho y no marca suele empezar a marcar. Por eso la forma (gf/ga) mezcla
+goles y xG (`xg_form_weight`). Las medias de xG y tiros a puerta como variables
+aparte (*_rel) se calculan también, pero el modelo no las usa por defecto (ver
+config.exclude_features). Si un partido no tiene esas
+estadísticas, no entra en la media (la media sigue con los demás). Van divididas
+por la media reciente de la liga (1 = equipo promedio): el nivel del xG cambia
+entre temporadas (cada una usa un modelo de xG distinto y la liga marca más o
+menos) y en valores absolutos el modelo de goles aprendía una escala equivocada.
 """
 
 from __future__ import annotations
@@ -19,7 +30,7 @@ FEATURE_COLUMNS = [
     "elo_diff",            # Elo local + ventaja de casa − Elo visitante
     "home_elo",
     "away_elo",
-    "home_gf_avg",         # goles a favor / en contra, últimos N partidos
+    "home_gf_avg",         # goles a favor / en contra, últimos N (mezclados con xG, `xg_form_weight`)
     "home_ga_avg",
     "away_gf_avg",
     "away_ga_avg",
@@ -29,7 +40,19 @@ FEATURE_COLUMNS = [
     "away_points_away",    # forma del visitante jugando de visitante
     "home_matches_played",
     "away_matches_played",
+    "home_xg_for_rel",     # xG a favor / en contra, últimos `xg_window` partidos con datos,
+    "home_xg_against_rel", # dividido por la media de la liga (últimos `league_window` registros)
+    "away_xg_for_rel",
+    "away_xg_against_rel",
+    "home_sot_for_rel",    # tiros a puerta a favor / en contra, igual
+    "home_sot_against_rel",
+    "away_sot_for_rel",
+    "away_sot_against_rel",
+    "home_rest_days",      # días desde su último partido (tope `rest_cap_days`)
+    "away_rest_days",
 ]
+# Estadísticas de partido que alimentan las medias de arriba (prefijo home_/away_).
+SHOT_STATS = ("xg", "sot")
 
 
 def expected_score(rating_a: float, rating_b: float) -> float:
@@ -63,6 +86,28 @@ def _form(history: deque) -> tuple[float, float, float]:
     return float(np.mean(gf)), float(np.mean(ga)), float(np.mean(pts))
 
 
+def _shot_form(history: deque, league: deque) -> dict[str, float]:
+    """Medias de xG y tiros a puerta a favor y en contra, relativas a la media de la liga."""
+    if not history or not league:
+        return {f"{stat}_{kind}_rel": np.nan for stat in SHOT_STATS for kind in ("for", "against")}
+    team = pd.DataFrame(list(history), dtype=float).mean().to_numpy()  # xg_for, xg_against, sot_for, sot_against
+    xg_mean, sot_mean = pd.DataFrame(list(league), dtype=float).mean().to_numpy()  # por equipo y partido
+    return {"xg_for_rel": team[0] / xg_mean, "xg_against_rel": team[1] / xg_mean,
+            "sot_for_rel": team[2] / sot_mean, "sot_against_rel": team[3] / sot_mean}
+
+
+def _shot_stats(match) -> tuple[float, float, float, float] | None:
+    """(xg local, xg visitante, a puerta local, a puerta visitante) o None si no hay xG."""
+    values = [getattr(match, f"{side}_{stat}", np.nan) for stat in SHOT_STATS for side in ("home", "away")]
+    return None if pd.isna(values[0]) or pd.isna(values[1]) else tuple(float(v) for v in values)
+
+
+def _rest_days(last_played: dict, team: int, when: pd.Timestamp, cap: float) -> float:
+    if team not in last_played:
+        return np.nan
+    return min((when - last_played[team]).total_seconds() / 86400, cap)
+
+
 def start_of_season(
     elo: dict[int, float], seasons_played: dict[int, set], team: int, season: int,
     first_season: int, cfg: MatchModelConfig,
@@ -92,6 +137,9 @@ def build_match_features(matches: pd.DataFrame, cfg: MatchModelConfig = MatchMod
     home_history: dict[int, deque] = defaultdict(lambda: deque(maxlen=cfg.form_window))
     away_history: dict[int, deque] = defaultdict(lambda: deque(maxlen=cfg.form_window))
     played: dict[int, int] = defaultdict(int)
+    shot_history: dict[int, deque] = defaultdict(lambda: deque(maxlen=cfg.xg_window))
+    league_shots: deque = deque(maxlen=cfg.league_window)  # (xg, a puerta) de cada equipo en cada partido
+    last_played: dict[int, pd.Timestamp] = {}
     seasons_played: dict[int, set] = defaultdict(set)
     has_season = "season" in ordered and len(ordered) > 0
     first_season = int(ordered["season"].min()) if has_season else 0
@@ -104,6 +152,7 @@ def build_match_features(matches: pd.DataFrame, cfg: MatchModelConfig = MatchMod
             start_of_season(elo, seasons_played, team, season, first_season, cfg)
         h_gf, h_ga, h_pts = _form(history[home])
         a_gf, a_ga, a_pts = _form(history[away])
+        h_shots, a_shots = _shot_form(shot_history[home], league_shots), _shot_form(shot_history[away], league_shots)
         rows.append({
             "home_elo": elo[home],
             "away_elo": elo[away],
@@ -114,18 +163,32 @@ def build_match_features(matches: pd.DataFrame, cfg: MatchModelConfig = MatchMod
             "away_points_away": _mean_points(away_history[away]),
             "home_matches_played": played[home],
             "away_matches_played": played[away],
+            **{f"home_{k}": v for k, v in h_shots.items()},
+            **{f"away_{k}": v for k, v in a_shots.items()},
+            "home_rest_days": _rest_days(last_played, home, match.date, cfg.rest_cap_days),
+            "away_rest_days": _rest_days(last_played, away, match.date, cfg.rest_cap_days),
         })
 
         if match.status not in FINISHED_STATUSES or pd.isna(match.home_goals):
             continue
         hg, ag = int(match.home_goals), int(match.away_goals)
         elo[home], elo[away] = elo_update(elo[home], elo[away], hg, ag, cfg)
-        history[home].append((hg, ag, _points(hg, ag)))
-        history[away].append((ag, hg, _points(ag, hg)))
+        stats = _shot_stats(match)
+        w = cfg.xg_form_weight if stats is not None else 0.0
+        form_h = (1 - w) * hg + w * stats[0] if w else hg  # "goles" del local para la forma
+        form_a = (1 - w) * ag + w * stats[1] if w else ag
+        history[home].append((form_h, form_a, _points(hg, ag)))
+        history[away].append((form_a, form_h, _points(ag, hg)))
         home_history[home].append((hg, ag, _points(hg, ag)))
         away_history[away].append((ag, hg, _points(ag, hg)))
         played[home] += 1
         played[away] += 1
+        last_played[home] = last_played[away] = match.date
+        if stats is not None:
+            xg_h, xg_a, sot_h, sot_a = stats
+            shot_history[home].append((xg_h, xg_a, sot_h, sot_a))
+            shot_history[away].append((xg_a, xg_h, sot_a, sot_h))
+            league_shots.extend([(xg_h, sot_h), (xg_a, sot_a)])
 
     features = pd.DataFrame(rows, columns=FEATURE_COLUMNS)
     return pd.concat([ordered, features], axis=1)

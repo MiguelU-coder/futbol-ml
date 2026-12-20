@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from futbol_ml.features.venues import VENUE_COLUMNS, add_venue_features, haversine_km
+from futbol_ml.features.venues import ALTITUDE_COLUMNS, VENUE_COLUMNS, add_venue_features, haversine_km
 from futbol_ml.models.match_model import MatchModel
 from futbol_ml.reference import load_reference, map_teams, normalize
 
@@ -80,10 +80,18 @@ def test_venue_features(data_dir):
     assert feats.loc[102, "stadium_capacity"] == 44826  # sin dato: estadio habitual del local
 
 
+def test_altitude_features(data_dir):
+    ref = load_reference(data_dir, _db_matches())
+    feats = add_venue_features(_db_matches(), ref).set_index("fixture_id")
+    assert feats.loc[100, "venue_altitude_m"] == 1495           # Nacional en Medellín
+    assert feats.loc[100, "away_altitude_gain_m"] == 1495 - 18  # Junior sube desde Barranquilla
+    assert feats.loc[101, "away_altitude_gain_m"] == 18 - 1495  # Nacional baja al Romelio
+
+
 def test_without_reference_columns_are_empty_and_model_still_trains(matches):
     from futbol_ml.features.matches import build_match_features, is_finished
 
     feats = add_venue_features(build_match_features(matches), None)
-    assert feats[VENUE_COLUMNS].isna().all().all()
+    assert feats[VENUE_COLUMNS + ALTITUDE_COLUMNS].isna().all().all()
     model = MatchModel.fit(feats[is_finished(feats)])
     assert np.isfinite(model.predict(feats.head(5)).to_numpy()).all()

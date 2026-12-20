@@ -13,6 +13,8 @@ case "${1:-}" in
     ;;
   diario)
     "$UV" run futbol-ml ingest --league colombia --seasons "$(date +%Y)"
+    # Tiros y xG de los partidos nuevos (sin navegador). Si ESPN falla, se entrena con lo que ya había.
+    "$UV" run --group fbref futbol-ml espn-stats --seasons "$(date +%Y)" || echo "espn-stats falló; sigo" >&2
     "$UV" run futbol-ml train   # Poisson, sin Dixon-Coles ni peso por recencia (config.py, backtest 2026-11)
     "$UV" run --group notebook futbol-ml report
     "$UV" run --group notebook jupyter nbconvert --to notebook --execute --inplace notebooks/analisis_liga_betplay.ipynb

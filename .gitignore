@@ -13,3 +13,6 @@ data/*
 artifacts/
 reports/
 .ipynb_checkpoints/
+
+# Bloqueos que crea seleniumbase (navegador de soccerdata/FBref)
+downloaded_files/

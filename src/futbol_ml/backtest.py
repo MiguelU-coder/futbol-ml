@@ -23,7 +23,7 @@ MIN_TRAIN_MATCHES = 300
 def walk_forward(
     features: pd.DataFrame, kinds: tuple[str, ...], cfg: MatchModelConfig = MatchModelConfig(),
     start: str | None = None, min_train: int = MIN_TRAIN_MATCHES,
-    half_lives: tuple[float | None, ...] = (None,),
+    half_lives: tuple[float | None, ...] = (None,), groups: tuple[str, ...] = (),
 ) -> pd.DataFrame:
     """Predicciones fuera de muestra, una fila por partido y modelo.
 
@@ -32,7 +32,10 @@ def walk_forward(
     modelo sale dos veces con los mismos λ: "<modelo>" (Poisson independiente,
     ρ = 0) y "<modelo>+dc" (con el ρ estimado ese mes), sea cual sea `cfg.dixon_coles`.
     Cada vida media de `half_lives` distinta de None añade las mismas variantes
-    con peso por recencia, con el sufijo "+t<días>d".
+    con peso por recencia, con el sufijo "+t<días>d". Cada grupo de `groups` (ver
+    match_model.FEATURE_GROUPS) añade el mismo modelo cambiando solo ese grupo (solo
+    Poisson independiente): "<modelo>-<grupo>" si el modelo lo usa y se quita,
+    "<modelo>+<grupo>" si está en cfg.exclude_features y se añade.
     """
     played = features[is_finished(features)].sort_values("date")
     months = played["date"].dt.tz_convert(None).dt.to_period("M")
@@ -54,6 +57,16 @@ def walk_forward(
                             .assign(rho=rho, xg_home=pred["xg_home"].to_numpy(), xg_away=pred["xg_away"].to_numpy(),
                                     home_goals=test["home_goals"].to_numpy(), away_goals=test["away_goals"].to_numpy(),
                                     **_goal_markets(test, pred, rho)))
+        for kind, group in ((k, g) for k in kinds for g in groups):
+            adding = group in cfg.exclude_features
+            excluded = tuple(g for g in cfg.exclude_features if g != group) if adding else (*cfg.exclude_features, group)
+            model = MatchModel.fit(train, replace(cfg, exclude_features=excluded, dixon_coles=False), kind)
+            pred = model.predict(test, rho=0.0)
+            name = f"{kind}{'+' if adding else '-'}{group}"
+            rows.append(_rows(test, y, name, pred[["p_home", "p_draw", "p_away"]].to_numpy(), month)
+                        .assign(rho=0.0, xg_home=pred["xg_home"].to_numpy(), xg_away=pred["xg_away"].to_numpy(),
+                                home_goals=test["home_goals"].to_numpy(), away_goals=test["away_goals"].to_numpy(),
+                                **_goal_markets(test, pred, 0.0)))
     if not rows:
         raise ValueError("No hay suficientes partidos para el backtest; carga más temporadas.")
     return pd.concat(rows, ignore_index=True)

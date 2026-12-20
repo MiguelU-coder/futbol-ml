@@ -97,3 +97,41 @@ def test_venue_specific_form():
     assert feats.loc[3, "home_points_home"] == 3      # solo cuenta su partido de local
     assert feats.loc[3, "home_points_avg"] == 1.5     # forma general: 3 y 0
     assert feats.loc[3, "away_points_away"] == np.nan or np.isnan(feats.loc[3, "away_points_away"])
+
+
+def test_xg_form_uses_only_prior_matches_and_skips_missing_stats():
+    frame = pd.DataFrame([
+        {**_match(1, 1, 1, 2, 1, 0), "home_xg": 2.0, "away_xg": 0.5, "home_sot": 6, "away_sot": 1},
+        {**_match(2, 3, 2, 1, 0, 0), "home_xg": np.nan, "away_xg": np.nan, "home_sot": np.nan, "away_sot": np.nan},
+        {**_match(3, 8, 1, 2, 3, 3), "home_xg": 1.0, "away_xg": 1.5, "home_sot": 2, "away_sot": 5},
+    ])
+    feats = build_match_features(frame).set_index("fixture_id")
+    assert np.isnan(feats.loc[1, "home_xg_for_rel"])          # antes del primer partido no hay nada
+    # el partido 2 no tiene xG: no cuenta. Liga: xG medio (2 + 0.5) / 2, a puerta (6 + 1) / 2
+    assert feats.loc[3, "home_xg_for_rel"] == 2.0 / 1.25
+    assert feats.loc[3, "away_xg_against_rel"] == 2.0 / 1.25
+    assert feats.loc[3, "home_sot_against_rel"] == 1 / 3.5
+
+
+def test_rest_days_count_from_previous_played_match():
+    frame = pd.DataFrame([_match(1, 1, 1, 2, 1, 0), _match(2, 5, 1, 3, 0, 0), _match(3, 9, 3, 2, None, None, "NS")])
+    feats = build_match_features(frame).set_index("fixture_id")
+    assert np.isnan(feats.loc[1, "home_rest_days"])
+    assert feats.loc[2, "home_rest_days"] == 4 and np.isnan(feats.loc[2, "away_rest_days"])
+    assert feats.loc[3, "away_rest_days"] == 8 and feats.loc[3, "home_rest_days"] == 4
+    capped = build_match_features(frame, MatchModelConfig(rest_cap_days=3)).set_index("fixture_id")
+    assert capped.loc[3, "away_rest_days"] == 3
+
+
+def test_form_mixes_goals_and_xg_when_available():
+    frame = pd.DataFrame([
+        {**_match(1, 1, 1, 2, 3, 0), "home_xg": 1.0, "away_xg": 0.4, "home_sot": 5, "away_sot": 1},
+        {**_match(2, 2, 1, 2, 2, 2), "home_xg": np.nan, "away_xg": np.nan, "home_sot": np.nan, "away_sot": np.nan},
+        _match(3, 3, 1, 2, None, None, "NS"),
+    ])
+    feats = build_match_features(frame, MatchModelConfig(xg_form_weight=0.5)).set_index("fixture_id")
+    assert feats.loc[3, "home_gf_avg"] == ((3 + 1.0) / 2 + 2) / 2  # el partido sin xG cuenta solo con goles
+    assert feats.loc[3, "away_ga_avg"] == feats.loc[3, "home_gf_avg"]
+    assert feats.loc[3, "home_points_avg"] == 2                       # los puntos salen del marcador real
+    goals_only = build_match_features(frame, MatchModelConfig(xg_form_weight=0)).set_index("fixture_id")
+    assert goals_only.loc[3, "home_gf_avg"] == 2.5

@@ -6,6 +6,8 @@ Modelos de machine learning para el rendimiento de equipos y partidos de la Liga
 |---|---|---|---|
 | [TheSportsDB](https://www.thesportsdb.com/league/4497) | Liga BetPlay (ID 4497) | Gratuita `123`, sin registro (`THESPORTSDB_KEY` para la de pago) | Se descarga fecha por fecha: unas 20 peticiones por temporada, 30 por minuto. Separa Apertura y Finalización por semestre. |
 | [API-Football](https://www.api-football.com/) | Champions (ID 2) | `API_FOOTBALL_KEY` | El plan gratuito no trae 2025–2026. |
+| [ESPN](https://www.espn.com/soccer/league/_/name/col.1) vía [soccerdata](https://soccerdata.readthedocs.io/) | Liga BetPlay (`col.1`) | Sin clave | Tiros, tiros a puerta, córners, posesión y el relato de Opta tiro a tiro (para el xG). ~2400 peticiones para 2023–2026, en caché. |
+| [FBref](https://fbref.com/) vía soccerdata | Liga BetPlay | Sin clave | Tarjetas y faltas por temporada. Sin xG para Colombia. Abre un navegador por el CAPTCHA. |
 
 ## Instalación
 
@@ -28,6 +30,14 @@ uv run futbol-ml ingest --league champions --seasons 2023                  # API
 # 1c. Datos propios de estadios (teams.csv, stadiums.csv, matches.csv en data/, separador ';')
 uv run futbol-ml import-data
 
+# 1d. Tarjetas y faltas por equipo desde FBref (gratis; para el notebook de análisis).
+#     FBref bloquea a los bots: se abre un Chromium y, si sale un CAPTCHA, hay que resolverlo.
+uv sync --group fbref
+uv run futbol-ml fbref-stats --seasons 2023 2024 2025 2026
+
+# 1e. Tiros y xG por partido desde ESPN (gratis, sin navegador; ~15 min la primera vez, luego caché)
+uv run --group fbref futbol-ml espn-stats --seasons 2023 2024 2025 2026
+
 # 2. Entrenar y evaluar
 uv run futbol-ml train
 
@@ -49,7 +59,22 @@ uv run futbol-ml explain                 # importancia global (SHAP)
 uv run futbol-ml explain --home nacional --away pereira   # por qué predice eso en un partido
 ```
 
-Backtest walk-forward, Liga BetPlay 2023–2026 (1311 partidos fuera de muestra, log loss): referencia 1.068, **Poisson 1.025**, XGBoost 1.030. XGBoost gana en 2026, la temporada con más historia para entrenar: conviene repetir la comparación al sumar temporadas.
+Backtest walk-forward, Liga BetPlay 2023–2026 (1317 partidos fuera de muestra, log loss): referencia 1.068, **Poisson 1.023**, XGBoost 1.030. Sin diferencia clara entre los dos; Poisson sigue por defecto.
+
+### xG (goles esperados)
+
+FBref no tiene xG de la liga colombiana (y desde 2026 tampoco las estadísticas avanzadas de Opta para ninguna liga), así que el xG se calcula aquí. `espn-stats` baja de ESPN, con el lector de soccerdata, el relato de Opta de cada partido: cada tiro dice desde dónde se hizo ("from the centre of the box"), con qué ("header") y cómo llegó ("with a cross", "following a fast break", penalti, tiro libre). Una regresión logística (`models/xg_model.py`) convierte esos atributos en la probabilidad de gol del tiro, y el xG de un equipo en un partido es la suma de sus tiros.
+
+- **Sin mirar el futuro:** los tiros de cada temporada se valoran con un modelo entrenado solo con las temporadas anteriores (2023, la primera, usa sus propios tiros).
+- **Calidad:** fuera de muestra (2024–2026, ~31 000 tiros) separa goles de fallos con un AUC de 0.80, en línea con los modelos de xG públicos que usan zonas. El total de xG por temporada queda cerca de los goles (2024: 927 frente a 905; 2025: 984 frente a 1000). En 2026 se queda corto (853 frente a 919): la liga marca más que en años anteriores.
+- **En el modelo de partidos:** la forma (goles a favor/en contra de los últimos 5) mezcla goles y xG a partes iguales (`MatchModelConfig.xg_form_weight = 0.5`). Frente a la forma solo con goles mejora todas las métricas (1X2 −0.0017, más/menos 2.5 −0.0010, marcador −0.0003; −0.003 y −0.004 en 2025 y 2026, las temporadas con más historia), aunque ninguna diferencia sale del azar con 1317 partidos. Se adoptó porque todas van en la misma dirección y no añade variables.
+- **Lo que no funcionó** (apagado en `exclude_features`, se puede volver a probar): las medias de xG y de tiros a puerta como variables aparte (empeoran más/menos 2.5 y el marcador exacto, también si se expresan relativas a la media de la liga), los días de descanso y la altitud del estadio (sin efecto distinguible: el Elo y la ventaja de local ya la recogen).
+
+```bash
+uv run futbol-ml backtest --models poisson --groups xg descanso altitud   # prueba a añadir o quitar cada grupo
+```
+
+Grupos: `elo`, `forma`, `xg`, `descanso`, `estadio`, `altitud`, `liga`. Los que el modelo usa se prueban quitándolos (`poisson-forma`) y los apagados, añadiéndolos (`poisson+xg`); las conclusiones del backtest dicen si cada uno aporta. Las estadísticas de ESPN (tiros, córners, tarjetas por partido) quedan en las tablas `match_stats` y `shots` para futuros mercados (córners).
 
 **Dixon-Coles.** Los goles de los dos equipos no son del todo independientes: suele haber más 0-0 y 1-1 (y menos 1-0/0-1) de lo que da el producto de dos Poisson. Al entrenar se estima un parámetro ρ que corrige esos cuatro marcadores (`train` lo muestra; ρ < 0 = más empates bajos) y se aplica a todos los mercados. Está **desactivada por defecto** (`MatchModelConfig(dixon_coles=True)` para usarla). El backtest muestra cada modelo con los mismos goles esperados sin corrección (`poisson`) y con ella (`poisson+dc`), y además del log loss 1X2 da `ll_o2.5` (más/menos 2.5) y `ll_marcador` (marcador exacto), los mercados donde más se nota. Con los datos reales (1313 partidos, 2023–2026) empeora el marcador exacto (+0.0038 de log loss, IC 95 % +0.0002 a +0.0080) y no mejora el 1X2: la Liga BetPlay tiene *menos* 0-0 de lo que da Poisson (9.8 % frente a 10.7 %) y ρ < 0 los sube todavía más. En 2025–2026 ayuda un poco, pero sin salir del azar; conviene repetir la comparación al sumar temporadas.
 
@@ -103,6 +128,17 @@ uv run --group notebook jupyter lab notebooks/informe_jornada.ipynb   # abrirlo 
 ```
 
 Recomendación de la jornada (apostar o no), qué apostar y cuánto, guía de cuotas justas/mínimas/máximas por partido, gráficas de probabilidades, cuota mínima frente a mejor cuota y riesgo, y dónde apostar. Acepta las mismas opciones que `slate`. La actualización diaria lo genera solo.
+
+La doble oportunidad (1X, X2, 12) toma su probabilidad de mercado del 1X2 sin margen (X2 = X + 2), así que se mezcla con el modelo como el resto de selecciones.
+
+## Análisis de un partido (notebook)
+
+```bash
+uv run --group notebook futbol-ml match-report --home millonarios --away america --bankroll 500000
+# guarda reports/partido_millonarios_america_AAAA-MM-DD.ipynb
+```
+
+Explica el porqué de cada apuesta del partido: veredicto, una frase por selección (apostar, a vigilar o descartar, y desde qué cuota), y gráficas de EV (solo modelo frente a mezcla), modelo frente a mercado en 1X2, aporte de cada variable a los goles esperados, matriz de marcadores, total de goles frente a la liga, movimiento de las cuotas, Elo y forma, cara a cara y tarjetas (FBref, con cuotas justas de más/menos amarillas).
 
 ## Guardar cuotas (SharpAPI)
 

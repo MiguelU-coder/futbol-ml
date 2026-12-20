@@ -169,7 +169,7 @@ def recommendations(scored: pd.DataFrame, reference_model: str = "base", n_boot:
     """Conclusiones en palabras sencillas a partir del backtest: qué usar y de qué fiarse.
 
     1. Mejor modelo por log loss y si supera a la referencia de verdad.
-    2. Si cada añadido (Dixon-Coles "+dc", peso por recencia "+tNNN") aporta.
+    2. Si cada añadido (Dixon-Coles "+dc", peso por recencia "+tNNN", grupos de variables "-grupo") aporta.
     3. Sesgos de calibración en local, empate, visitante y más de 2.5 goles.
     """
     models = [m for m in scored["model"].unique() if m != reference_model]
@@ -188,8 +188,13 @@ def recommendations(scored: pd.DataFrame, reference_model: str = "base", n_boot:
                      f"({vs_base.sentence()}). Sus probabilidades no deberían usarse para apostar.")
 
     for plain, addon in addon_pairs(models):
-        label = ("La corrección de Dixon-Coles" if addon.endswith("+dc") else
-                 f"Dar más peso a lo reciente (vida media {addon.split('+t')[1].removesuffix('d')} días)")
+        if addon.endswith("+dc"):
+            label = f"La corrección de Dixon-Coles en `{plain}`"
+        elif "+t" in addon:
+            label = f"Dar más peso a lo reciente (vida media {addon.split('+t')[1].removesuffix('d')} días) en `{plain}`"
+        else:
+            group = plain.split("-", 1)[1] if "-" in plain else addon.split("+", 1)[1]
+            label = f"Las variables de {group} (`{addon}` frente a `{plain}`)"
         notes.append(_addon_note(scored, plain, addon, label, n_boot))
 
     best_rows = scored[scored["model"] == best]
@@ -217,10 +222,20 @@ def recommendations(scored: pd.DataFrame, reference_model: str = "base", n_boot:
 
 
 def addon_pairs(models) -> list[tuple[str, str]]:
-    """Parejas (sin añadido, con añadido) presentes: "+dc" y peso por recencia "+t<días>d"."""
+    """Parejas (sin añadido, con añadido) presentes: "+dc", peso por recencia "+t<días>d"
+    y grupos de variables ("<modelo>-<grupo>" sin el grupo, "<modelo>+<grupo>" con él)."""
+    from futbol_ml.models.match_model import FEATURE_GROUPS
+
     models = set(models)
     pairs = []
     for model in sorted(models):
+        if "-" in model and model.split("-", 1)[0] in models:
+            pairs.append((model, model.split("-", 1)[0]))
+            continue
+        plain, _, group = model.partition("+")
+        if group in FEATURE_GROUPS and plain in models:
+            pairs.append((plain, model))
+            continue
         if model.endswith("+dc") and model.removesuffix("+dc") in models:
             pairs.append((model.removesuffix("+dc"), model))
         if "+t" in model and model.split("+t")[0] in models:
@@ -245,9 +260,9 @@ def _addon_note(scored: pd.DataFrame, plain: str, with_addon: str, label: str, n
     verdicts = {c.verdict for c in comparisons}
     detail = "; ".join(f"{METRICS[c.metric]} {c.diff:+.4f} (IC {c.ci_low:+.4f} a {c.ci_high:+.4f})" for c in comparisons)
     if verdicts == {"mejor"} or ("mejor" in verdicts and "peor" not in verdicts):
-        action = "**mejora** → mantenerla"
+        action = "**mejora** → mantener"
     elif "peor" in verdicts:
-        action = "**empeora** → quitarla"
+        action = "**empeora** → quitar"
     else:
         action = "no cambia nada distinguible del azar → da igual; mantener lo más simple"
-    return f"{label} en `{plain}`: {action} ({detail})."
+    return f"{label}: {action} ({detail})."

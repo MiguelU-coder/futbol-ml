@@ -20,6 +20,9 @@ futbol-ml = "futbol_ml.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-cov>=5"]
+fbref = [
+    "soccerdata>=2026.43.0",
+]
 notebook = [
     "ipykernel>=7.4.0",
     "jupyterlab>=4.6.5",

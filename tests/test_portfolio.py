@@ -39,7 +39,7 @@ def test_slate_one_bet_per_match_caps_and_filters():
         _cand(2, "2", 0.55, 0.45, 2.3),
         _cand(3, "X", 0.30, 0.28, 3.3),     # EV -1 %: no entra
         _cand(4, "1", 0.30, 0.10, 9.0),     # cuota > max_odds
-        _cand(5, "1X", 0.90, np.nan, 1.5),  # doble oportunidad: no se puede quitar margen
+        _cand(5, "1X", 0.90, np.nan, 1.5),  # doble oportunidad sin 1X2: no hay mercado sin margen
     ])
     slate = build_slate(candidates, cfg)
     assert sorted(slate["fixture_id"]) == [1, 2]
@@ -62,3 +62,24 @@ def test_simulate_matches_analytic_expectation():
     assert sim["peor"] == pytest.approx(-0.03)
     assert simulate(slate, "p_mercado")["ganancia_esperada"] < sim["ganancia_esperada"]
     assert simulate(slate.iloc[0:0], "p_final")["p_perder"] == 0
+
+
+def test_double_chance_market_comes_from_fair_1x2():
+    # Fallo real (Millonarios-América): sin p_mercado, X2 se mezclaba solo con el modelo.
+    latest = pd.DataFrame([
+        {"fixture_id": 1, "sportsbook": "dk", "selection": s, "odds": o}
+        for s, o in (("1", 1.833), ("X", 3.35), ("2", 3.85), ("1X", 1.222), ("X2", 1.80), ("12", 1.278))
+    ])
+    m = market_consensus(latest).set_index("selection")
+    assert m.loc["X2", "p_mercado"] == pytest.approx(m.loc["X", "p_mercado"] + m.loc["2", "p_mercado"])
+    assert m.loc["1X", "p_mercado"] == pytest.approx(m.loc["1", "p_mercado"] + m.loc["X", "p_mercado"])
+    assert m.loc["12", "p_mercado"] == pytest.approx(m.loc["1", "p_mercado"] + m.loc["2", "p_mercado"])
+    assert m.loc["X2", "mejor_cuota"] == 1.80
+
+
+def test_slate_can_pick_double_chance():
+    cfg = PortfolioConfig(model_weight=0.3, min_ev=0.03)
+    candidates = pd.DataFrame([_cand(1, "X2", 0.70, 0.60, 1.80)])  # final 0.63 -> EV +13 %
+    slate = build_slate(candidates, cfg)
+    assert slate["selection"].tolist() == ["X2"]
+    assert slate.loc[0, "p_final"] == pytest.approx(0.63)

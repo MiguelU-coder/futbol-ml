@@ -122,7 +122,8 @@ def cmd_backtest(args: argparse.Namespace) -> None:
         features = features[features["league_id"] == resolve_league(args.league)]
     print(f"Walk-forward mes a mes con {args.models} (reentrena cada mes; puede tardar un poco)...")
     half_lives = (None, *args.half_life)
-    preds = walk_forward(features, tuple(args.models), start=args.start, half_lives=half_lives)
+    preds = walk_forward(features, tuple(args.models), start=args.start, half_lives=half_lives,
+                         groups=tuple(args.groups))
     config.ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
     out = config.ARTIFACTS_DIR / "backtest.csv"
     preds.to_csv(out, index=False)
@@ -271,6 +272,13 @@ def cmd_report(args: argparse.Namespace) -> None:
     print(f"Informe ejecutado y guardado en {path}")
 
 
+def cmd_match_report(args: argparse.Namespace) -> None:
+    params = {"bankroll": args.bankroll, "model_weight": args.model_weight, "home": args.home, "away": args.away}
+    prefix = f"partido_{normalize(args.home).replace(' ', '-')}_{normalize(args.away).replace(' ', '-')}"
+    path = report.run_report_notebook(Path(args.out), params, Path("notebooks/analisis_partido.ipynb"), prefix)
+    print(f"Análisis del partido ejecutado y guardado en {path}")
+
+
 def cmd_slate(args: argparse.Namespace) -> None:
     cfg = _portfolio_config(args)
     model: match_model.MatchModel = joblib.load(_model_file("match"))
@@ -364,6 +372,46 @@ def cmd_odds_snapshot(args: argparse.Namespace) -> None:
           .to_string(index=False))
 
 
+def cmd_fbref_stats(args: argparse.Namespace) -> None:
+    from futbol_ml import fbref
+
+    league_id = LEAGUES["colombia"]
+    matches = storage.load_matches()
+    matches = matches[matches["league_id"] == league_id]
+    print("Descargando de FBref: se abre un navegador; si aparece un CAPTCHA, resuélvelo.")
+    stats = fbref.link_teams(fbref.tidy_team_seasons(fbref.fetch_team_seasons(args.seasons)), matches, league_id)
+    for season, rows in stats.groupby("season"):
+        stored = storage.replace_league_season(rows, storage.TEAM_STATS_TABLE)
+        print(f"Liga {league_id} {season} (FBref): {stored} equipos, "
+              f"{int(rows['amarillas'].sum())} amarillas y {int(rows['rojas'].sum())} rojas")
+
+
+def cmd_espn_stats(args: argparse.Namespace) -> None:
+    from futbol_ml import espn
+    from futbol_ml.models import xg_model
+
+    league_id = LEAGUES["colombia"]
+    matches = storage.load_matches()
+    matches = matches[matches["league_id"] == league_id]
+    for season in args.seasons:
+        print(f"Descargando {season} de ESPN (lo ya descargado sale de la caché)...")
+        espn_matches, shots = espn.tidy_season(espn.fetch_season(season), season)
+        linked = espn.link_fixtures(espn_matches, matches)
+        storage.replace_league_season(linked, storage.MATCH_STATS_TABLE)
+        storage.replace_league_season(shots.assign(league_id=league_id), storage.SHOTS_TABLE)
+        print(f"  {len(espn_matches)} partidos en ESPN, {len(linked)} enlazados, {len(shots)} tiros")
+
+    # El xG se recalcula con todos los tiros guardados: cada temporada, con un modelo de las anteriores.
+    shots = storage.load_table(storage.SHOTS_TABLE)
+    shots = shots.assign(xg=xg_model.shot_xg(shots))
+    stats = xg_model.add_match_xg(storage.load_table(storage.MATCH_STATS_TABLE), shots)
+    storage.replace_table(shots, storage.SHOTS_TABLE)
+    storage.replace_table(stats, storage.MATCH_STATS_TABLE)
+    by_season = shots.groupby("season").agg(tiros=("xg", "size"), goles=("goal", "sum"), xg=("xg", "sum"))
+    print("\nGoles de tiro (sin autogoles) frente a xG por temporada:")
+    print(by_season.round(1).to_string())
+
+
 def cmd_drop_league(args: argparse.Namespace) -> None:
     print(f"Liga {args.league}: {storage.delete_league(args.league)} filas borradas")
 
@@ -427,6 +475,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--start", help="Primer mes a evaluar, p. ej. 2024-07 (por defecto tras 300 partidos)")
     p.add_argument("--half-life", type=float, nargs="*", default=[],
                    help="Vidas medias (días) del peso por recencia a comparar, p. ej. 180 365")
+    p.add_argument("--groups", nargs="*", default=[], choices=sorted(match_model.FEATURE_GROUPS),
+                   help="Grupos de variables a probar: quita los que el modelo usa y añade los apagados "
+                        "(p. ej. xg altitud descanso)")
     p.add_argument("--league")
     p.set_defaults(func=cmd_backtest)
 
@@ -475,9 +526,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default="reports", help="Carpeta de salida (reports)")
     p.set_defaults(func=cmd_report)
 
+    p = sub.add_parser("match-report", help="Notebook de un partido: gráficas y por qué de cada apuesta sugerida")
+    p.add_argument("--home", required=True, help="Parte del nombre del local")
+    p.add_argument("--away", required=True, help="Parte del nombre del visitante")
+    p.add_argument("--bankroll", type=float, help="Para mostrar stakes en dinero")
+    p.add_argument("--model-weight", type=float, default=0.3, help="Peso del modelo frente al mercado (0.3)")
+    p.add_argument("--out", default="reports")
+    p.set_defaults(func=cmd_match_report)
+
     p = sub.add_parser("odds-snapshot", help="Guarda una foto de las cuotas prepartido de SharpAPI")
     p.add_argument("--league", default="colombia", help=f"Alias {sorted(sharpapi.LEAGUES)} o slug de SharpAPI")
     p.set_defaults(func=cmd_odds_snapshot)
+
+    p = sub.add_parser("fbref-stats", help="Tarjetas y faltas por equipo y temporada desde FBref (Liga BetPlay)")
+    p.add_argument("--seasons", required=True, type=int, nargs="+")
+    p.set_defaults(func=cmd_fbref_stats)
+
+    p = sub.add_parser("espn-stats", help="Tiros, córners y xG por partido desde ESPN (Liga BetPlay, vía soccerdata)")
+    p.add_argument("--seasons", required=True, type=int, nargs="+")
+    p.set_defaults(func=cmd_espn_stats)
 
     p = sub.add_parser("drop-league", help="Borra de la base de datos todos los datos de una liga")
     p.add_argument("--league", required=True, type=int, help="ID numérico, p. ej. 239 (Colombia en API-Football)")

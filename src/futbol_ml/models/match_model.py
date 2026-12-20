@@ -27,16 +27,34 @@ from xgboost import XGBRegressor
 
 from futbol_ml.config import LEAGUES, MatchModelConfig
 from futbol_ml.features.matches import FEATURE_COLUMNS, is_finished, outcome_label
-from futbol_ml.features.venues import VENUE_COLUMNS
+from futbol_ml.features.venues import ALTITUDE_COLUMNS, VENUE_COLUMNS
 from futbol_ml.markets import dixon_coles_tau, rho_bounds
 
 # div_*: indicador de liga (cada liga tiene su propia tasa de goles y empates).
 DIV_COLUMNS = [f"div_{league_id}" for league_id in sorted(set(LEAGUES.values()))]
+_SHOT_FORM = [c for c in FEATURE_COLUMNS if "_xg_" in c or "_sot_" in c]
+_REST = [c for c in FEATURE_COLUMNS if c.endswith("_rest_days")]
+# Grupos de variables: `MatchModelConfig.exclude_features` y `backtest --without` los quitan por nombre.
 # *_matches_played queda fuera: crece con el tiempo y actúa como un reloj, no como nivel.
 # En el backtest walk-forward quitarla bajó el log loss (Poisson 1.0291 -> 1.0251, XGBoost 1.0364 -> 1.0300).
-MODEL_COLUMNS = (
-    [c for c in FEATURE_COLUMNS if not c.endswith("_matches_played")] + VENUE_COLUMNS + DIV_COLUMNS
-)
+FEATURE_GROUPS: dict[str, list[str]] = {
+    "elo": ["elo_diff", "home_elo", "away_elo"],
+    "forma": [c for c in FEATURE_COLUMNS
+              if c not in _SHOT_FORM + _REST and not c.endswith("_matches_played") and "elo" not in c],
+    "xg": _SHOT_FORM,
+    "descanso": _REST,
+    "estadio": VENUE_COLUMNS,
+    "altitud": ALTITUDE_COLUMNS,
+    "liga": DIV_COLUMNS,
+}
+MODEL_COLUMNS = [c for columns in FEATURE_GROUPS.values() for c in columns]
+
+
+def model_columns(exclude: tuple[str, ...] = ()) -> list[str]:
+    unknown = set(exclude) - set(FEATURE_GROUPS)
+    if unknown:
+        raise ValueError(f"Grupos de variables desconocidos: {sorted(unknown)}. Usa {sorted(FEATURE_GROUPS)}")
+    return [c for group, columns in FEATURE_GROUPS.items() if group not in exclude for c in columns]
 MODEL_KINDS = ("poisson", "xgb")
 DEFAULT_KIND = "poisson"
 
@@ -72,12 +90,12 @@ def outcome_probabilities(
     return probs / probs.sum(axis=1, keepdims=True)
 
 
-def _model_inputs(frame: pd.DataFrame) -> pd.DataFrame:
+def _model_inputs(frame: pd.DataFrame, columns: list[str] = MODEL_COLUMNS) -> pd.DataFrame:
     """Columnas del modelo; las de estadio quedan vacías si no se importaron datos de referencia."""
-    missing = {col: np.nan for col in VENUE_COLUMNS if col not in frame}
+    missing = {col: np.nan for col in VENUE_COLUMNS + ALTITUDE_COLUMNS if col not in frame}
     league = frame["league_id"] if "league_id" in frame else pd.Series(-1, index=frame.index)
     divs = {col: (league == int(col.removeprefix("div_"))).astype(float) for col in DIV_COLUMNS}
-    return frame.assign(**missing, **divs)[MODEL_COLUMNS].astype(float)
+    return frame.assign(**missing, **divs)[columns].astype(float)
 
 
 RHO_LIMIT = 0.3  # |ρ| razonable; en ligas europeas suele salir entre -0.15 y 0
@@ -147,9 +165,14 @@ class MatchModel:
     # Modelos guardados antes de Dixon-Coles no tienen este atributo y usan el valor por defecto.
     rho: float = 0.0
 
+    @property
+    def columns(self) -> list[str]:
+        # Modelos guardados antes de los grupos de variables no tienen exclude_features en su cfg.
+        return model_columns(getattr(self.cfg, "exclude_features", ()))
+
     @classmethod
     def fit(cls, train: pd.DataFrame, cfg: MatchModelConfig = MatchModelConfig(), kind: str = "poisson") -> "MatchModel":
-        x = _model_inputs(train)
+        x = _model_inputs(train, model_columns(cfg.exclude_features))
         y_home, y_away = train["home_goals"].astype(float), train["away_goals"].astype(float)
         weights = recency_weights(train["date"], cfg.half_life_days)
         home = _fit_regressor(kind, x, y_home, weights)
@@ -165,15 +188,15 @@ class MatchModel:
         Las columnas suman log(λ) junto con "base".
         """
         model = self.home_model if side == "home" else self.away_model
-        x = _model_inputs(frame)
+        x = _model_inputs(frame, self.columns)
         if self.kind == "xgb":
             import xgboost as xgb
 
             raw = model.get_booster().predict(xgb.DMatrix(x), pred_contribs=True)
-            return pd.DataFrame(raw, columns=MODEL_COLUMNS + ["base"], index=frame.index)
+            return pd.DataFrame(raw, columns=self.columns + ["base"], index=frame.index)
         imputer, scaler, glm = model.steps[0][1], model.steps[1][1], model.steps[2][1]
         z = scaler.transform(imputer.transform(x))
-        contrib = pd.DataFrame(z * glm.coef_, columns=MODEL_COLUMNS, index=frame.index)
+        contrib = pd.DataFrame(z * glm.coef_, columns=self.columns, index=frame.index)
         return contrib.assign(base=glm.intercept_)
 
     def predict(self, frame: pd.DataFrame, rho: float | None = None) -> pd.DataFrame:
@@ -182,7 +205,7 @@ class MatchModel:
         `rho` fuerza otro valor (p. ej. 0.0 para Poisson independiente en el backtest).
         """
         rho = self.rho if rho is None else rho
-        x = _model_inputs(frame)
+        x = _model_inputs(frame, self.columns)
         lam_home = self.home_model.predict(x)
         lam_away = self.away_model.predict(x)
         probs = outcome_probabilities(lam_home, lam_away, self.cfg.max_goals, rho)

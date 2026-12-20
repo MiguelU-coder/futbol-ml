@@ -41,6 +41,24 @@ class MatchModelConfig:
     elo_season_regression: float = 0.2
     elo_promoted_offset: float = -80.0
     form_window: int = 5
+    # La forma (goles a favor/en contra recientes) mezcla goles reales y xG: esta fracción es xG.
+    # Backtest 2023-2026 (1317 partidos, Poisson): 0.5 mejora 1X2 (-0.0017, IC -0.0039 a +0.0008),
+    # más/menos 2.5 (-0.0012) y marcador (-0.0004); ninguna diferencia sale del azar, pero todas
+    # van en la misma dirección y no añade variables. 0 = solo goles.
+    xg_form_weight: float = 0.5
+    # Media de xG y tiros a puerta (grupo "xg", apagado por defecto).
+    xg_window: int = 10
+    # Media de la liga contra la que se comparan: ~media temporada (cada partido son 2 registros).
+    league_window: int = 400
+    # Días de descanso: más de 3 semanas (inicio de torneo) cuentan como 3 semanas.
+    rest_cap_days: float = 21.0
+    # Grupos de variables que el modelo no usa (ver match_model.FEATURE_GROUPS). `backtest --groups`
+    # prueba a quitar o añadir cada grupo. Backtest 2023-2026 (Poisson, frente al modelo sin el grupo):
+    # - xg (medias de xG y tiros a puerta como variables aparte): empeora más/menos 2.5
+    #   (+0.0086, IC +0.0032 a +0.0156) y marcador (+0.0130); 1X2 sin cambio. También relativas a la liga.
+    # - descanso: empeora el marcador (+0.0045, IC +0.0006 a +0.0088); 1X2 sin cambio.
+    # - altitud: 1X2 +0.0015 (IC -0.0000 a +0.0028), casi peor. El Elo y la ventaja de local ya la recogen.
+    exclude_features: tuple[str, ...] = ("xg", "descanso", "altitud")
     # Corrección de Dixon-Coles a la matriz de marcadores (ρ se estima al entrenar).
     # Backtest Liga BetPlay 2023-2026 (1313 partidos, Poisson): empeora el marcador exacto
     # (+0.0038 log loss, IC 95 % +0.0002 a +0.0080) y no mejora el 1X2 → desactivada.
